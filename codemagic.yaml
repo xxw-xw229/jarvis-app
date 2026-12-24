@@ -71,6 +71,7 @@ workflows:
           test -n "$RUNNER_APP"
           echo "Runner: $RUNNER_APP"
           find "$RUNNER_APP" -maxdepth 3 | sort
+          python3 scripts/stamp_runner_version.py "$RUNNER_APP"
           python3 scripts/verify_runner_bundle.py "$RUNNER_APP"
           rm -rf Payload JarvisRunner-unsigned.ipa
           mkdir Payload
