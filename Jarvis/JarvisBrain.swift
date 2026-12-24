@@ -388,7 +388,7 @@ enum BatteryLevel {
     }
 }
 
-/// 大模型通道预置：默认火山方舟 DeepSeek V3（小谢的 50 万免费额度）。
+/// 大模型通道预置：默认火山方舟 DeepSeek-V4-Pro 正式版（小谢已开通，各模型各 50 万免费额度）。
 /// 设置里一键选通道，只填一次密钥；密钥只存本机钥匙串，绝不进代码仓库。
 struct ModelChannel: Identifiable {
     let id: String
@@ -398,10 +398,11 @@ struct ModelChannel: Identifiable {
     let note: String
 
     static let presets: [ModelChannel] = [
-        ModelChannel(id: "ark-deepseek-v3", name: "火山方舟 · DeepSeek V3（默认，免费额度）",
+        // 通道 id 沿用旧值，保住已存钥匙串的密钥，覆盖安装不用重填。
+        ModelChannel(id: "ark-deepseek-v3", name: "火山方舟 · DeepSeek-V4-Pro 正式版（默认，免费额度）",
                      baseURL: "https://ark.cn-beijing.volces.com/api/v3",
-                     model: "deepseek-v3-250324",
-                     note: "用您方舟的免费额度，只填密钥。模型名不用您管：对不上我会自动逐个试方舟的 DeepSeek 模型，试通了记住，下次直接用。"),
+                     model: "deepseek-v4-pro-ga-260813",
+                     note: "已挑您开通里最强的 V4-Pro 正式版作脑子，只填密钥。模型名不用您管：对不上会按 V4-Pro、V4.1-Flash、V4-Flash、GLM-5.2 的顺序自动试，试通了记住。"),
         ModelChannel(id: "ark-doubao", name: "火山方舟 · 豆包",
                      baseURL: "https://ark.cn-beijing.volces.com/api/v3",
                      model: "doubao-seed-1-6-251015",
@@ -443,9 +444,9 @@ struct ModelClient {
     /// 下次直接用它，不再逐个试。0.5 真机报「模型名对不上」就是栽在这里：
     /// 旧候选只有 deepseek-v3 的三个旧 ID，方舟旧版本下线/账号没开通就全灭，
     /// 还让先生去控制台改。0.6 不让先生折腾，自动试到通为止：
-    /// 1. 先试设置里当前的模型（记住的那个，通了零额外开销）；
+    /// 1. 方舟脑子先试最强的 DeepSeek-V4-Pro 正式版（旧版记住的 V3 不抢先）；
     /// 2. 不通就拉方舟官方模型列表（GET /models，账号可见的），
-    ///    把同家族（DeepSeek/豆包）的文本模型按新旧逐个试；
+    ///    把已开通的 DeepSeek/GLM 文本模型按强弱顺序逐个试；
     /// 3. 列表拉不到（旧接口/网络问题）就用扩充的静态候选兜底逐个试。
     /// 失败的候选不产生回复、不耗额度；试通的那个就是这次的真回答。
     /// 密钥/额度/网络问题不换候选，直接报，免得白试一圈。
@@ -485,19 +486,29 @@ struct ModelClient {
         baseURL.lowercased().contains("volces.com")
     }
 
-    /// 静态候选兜底：方舟 DeepSeek 各版本 ID + 常用别名，新到旧排。
+    /// 静态候选：小谢方舟已开通的模型按强弱排，V4-Pro 正式版最先。
+    /// 旧版记住的 deepseek-v3-* 不排第一，免得覆盖安装后还用旧脑子；
     /// ep- 接入点是先生自己定的，只试它一个，不擅自换模型；
     /// 非方舟通道也只试填的那个，不乱试别家的模型名。
     private var staticCandidates: [String] {
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        var list = [cleanModel]
-        guard isArk, !cleanModel.hasPrefix("ep-") else { return list }
+        guard isArk, !cleanModel.hasPrefix("ep-") else { return [cleanModel] }
         let alts: [String]
-        if cleanModel.hasPrefix("deepseek") {
-            alts = ["deepseek-v3-2-251201", "deepseek-v3-1-terminus", "deepseek-v3-1-250821",
+        if cleanModel.hasPrefix("deepseek") || cleanModel.hasPrefix("glm") {
+            alts = ["deepseek-v4-pro-ga-260813",          // DeepSeek-V4-Pro 正式版（最强，默认脑子）
+                    "deepseek-v4-1-flash-261214",         // DeepSeek-V4.1-Flash
+                    "deepseek-v4-1-flash-261017",
+                    "deepseek-v4-1-flash-260910",
+                    "deepseek-v4-1-flash-economy-261214", // V4.1-Flash 经济版（同权重，略慢）
+                    "deepseek-v4-1-flash-economy-261017",
+                    "deepseek-v4-flash-ga-260731",        // DeepSeek-V4-Flash 正式版
+                    "deepseek-v4-flash-260425",
+                    "glm-5-2-260617",                    // GLM-5.2
+                    "glm-5-3-flash-260828",              // GLM-5.3-Flash
+                    // 以下旧候选兜底
+                    "deepseek-v3-2-251201", "deepseek-v3-1-terminus", "deepseek-v3-1-250821",
                     "deepseek-v3-250324", "deepseek-v3-241226", "deepseek-v3",
                     "deepseek-v3.2", "deepseek-v3.1", "deepseek-chat",
-                    "deepseek-v4-flash-ga-260731", "deepseek-v4-flash-260425",
                     "deepseek-v3-2", "deepseek-v3-1"]
         } else if cleanModel.hasPrefix("doubao") {
             alts = ["doubao-seed-1-6-251015", "doubao-seed-1-6-flash-250715",
@@ -505,7 +516,11 @@ struct ModelClient {
         } else {
             alts = []
         }
+        var list: [String] = []
+        // 豆包通道保持当前模型优先；DeepSeek/GLM 脑子按上面强弱顺序，当前模型只作兜底补进队尾
+        if cleanModel.hasPrefix("doubao") { list.append(cleanModel) }
         for alt in alts where !list.contains(alt) { list.append(alt) }
+        if !list.contains(cleanModel) { list.append(cleanModel) }
         return list
     }
 
@@ -515,10 +530,13 @@ struct ModelClient {
     private func discoverArkModels() async -> [String] {
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isArk, !cleanModel.hasPrefix("ep-") else { return [] }
-        let family: String
-        if cleanModel.hasPrefix("deepseek") { family = "deepseek" }
-        else if cleanModel.hasPrefix("doubao") { family = "doubao" }
-        else { return [] }
+        // DeepSeek/GLM 是同一把方舟密钥、各自 50 万额度，两个家族一起发现、按强弱排
+        let families: [String]
+        if cleanModel.hasPrefix("deepseek") || cleanModel.hasPrefix("glm") {
+            families = ["deepseek", "glm"]
+        } else if cleanModel.hasPrefix("doubao") {
+            families = ["doubao"]
+        } else { return [] }
         let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = cleanBase.hasSuffix("/") ? String(cleanBase.dropLast()) : cleanBase
         guard let url = URL(string: base + "/models") else { return [] }
@@ -532,21 +550,24 @@ struct ModelClient {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = json["data"] as? [[String: Any]] else { return [] }
 
-        // 偏好分：越小越先试。V3 家族在前，推理型（r1/thinking）垫底，免得又慢又贵。
+        // 偏好分：越小越先试，与静态候选同一顺序：
+        // V4-Pro 正式版 > V4.1-Flash > V4.1 经济版 > V4-Flash 正式版 > GLM-5.2 > GLM-5.3-Flash > 旧 V3。
         func score(_ id: String) -> Int {
-            if family == "deepseek" {
-                if id.contains("deepseek-r1") { return 20 }
-                if id.contains("v3-2-251201") { return 0 }
-                if id.contains("v3-1-terminus") { return 1 }
-                if id.contains("v3-1-250821") { return 2 }
-                if id.contains("v3-250324") { return 3 }
-                if id.contains("v3-241226") { return 4 }
-                if id == "deepseek-v3" { return 5 }
-                if id.contains("deepseek-v3") { return 6 }
-                if id.contains("deepseek-v4-flash") { return 7 }
-                if id.contains("deepseek-v4") { return 8 }
-                if id.contains("deepseek-chat") { return 9 }
-                return 10
+            if families.contains("deepseek") {
+                if id.contains("deepseek-v4-pro") { return 0 }
+                if id.contains("v4-1-flash") && !id.contains("economy") { return 1 }
+                if id.contains("v4-1-flash-economy") { return 2 }
+                if id.contains("deepseek-v4-flash") { return 3 }
+                if id.contains("glm-5-2") { return 4 }
+                if id.contains("glm-5-3-flash") { return 5 }
+                if id.contains("glm-5-3") { return 6 }
+                if id.contains("glm") { return 7 }
+                if id.contains("deepseek-r1") { return 30 }
+                if id.contains("v3-2-251201") { return 10 }
+                if id.contains("v3-1-terminus") { return 11 }
+                if id.contains("deepseek-v3") { return 12 }
+                if id.contains("deepseek-chat") { return 13 }
+                return 20
             }
             var s = 10
             if id.contains("seed-1-6") { s = 0 }
@@ -560,7 +581,7 @@ struct ModelClient {
         for (order, item) in items.enumerated() {
             guard let id = item["id"] as? String, !id.isEmpty else { continue }
             let lower = id.lowercased()
-            guard lower.hasPrefix(family) else { continue }
+            guard families.contains(where: { lower.hasPrefix($0) }) else { continue }
             // 只挑文本聊天模型：图片/视频/语音/向量等一律不试
             let banned = ["embedding", "seedream", "seedance", "tts", "asr",
                           "audio", "image", "video", "vision", "character"]
@@ -617,11 +638,15 @@ struct ModelClient {
             else if let n = errDict?["code"] as? NSNumber { code = n.stringValue }
             else { code = "" }
             let combined = (msg + " " + code).lowercased()
-            // 额度/欠费：换哪个模型都一样，不白试，直接如实报
-            let quotaMarkers = ["accountoverdue", "overdue", "quota", "balance",
-                                "余额", "欠费", "额度不足", "insufficient"]
-            if quotaMarkers.contains(where: { combined.contains($0) }) {
+            // 额度：小谢开通的每个模型各有 50 万免费额度，这个用完换下一个候选接着试，
+            // 全部试完才报。欠费（账号级）换模型也没用，直接如实报。
+            if combined.contains("accountoverdue") || combined.contains("overdue")
+                || combined.contains("欠费") {
                 throw ModelError.server("方舟那边的额度或余额拦住了，模型没法答")
+            }
+            let quotaMarkers = ["quota", "balance", "余额", "额度不足", "insufficient"]
+            if quotaMarkers.contains(where: { combined.contains($0) }) {
+                throw ModelError.modelNotFound(msg)
             }
             // 密钥类错误不换候选模型，直接报（只认明确的密钥错误，
             // 不再把所有 403 都误判成密钥问题，模型没开通也可能回 403）

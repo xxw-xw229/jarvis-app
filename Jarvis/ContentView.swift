@@ -442,7 +442,7 @@ struct ContentView: View {
     private var modelConfigStatus: String {
         let key = modelKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if key.isEmpty {
-            return "还没填密钥：填上火山方舟的密钥，闲聊问答就全走 DeepSeek V3 免费额度。"
+            return "还没填密钥：填上火山方舟的密钥，闲聊问答就全走 DeepSeek-V4-Pro 正式版免费额度。"
         }
         if modelBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -930,14 +930,14 @@ struct ContentView: View {
         }
     }
 
-    /// 闲聊/问答/听不懂：全走大模型（默认火山方舟 DeepSeek V3 免费额度），带上下文。
+    /// 闲聊/问答/听不懂：全走大模型（默认火山方舟 DeepSeek-V4-Pro 正式版免费额度），带上下文。
     private func askModel(_ text: String, token: Int) {
         let client = makeModelClient()   // 调用前对齐配置，预置通道空地址/模型名自动补回
         guard client.isConfigured else {
             if client.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                reply("先生，这句要大模型来答。去右上角设置，通道已选好火山方舟 DeepSeek V3，只填一次密钥就行，填完所有问答都走它。")
+                reply("先生，这句要大模型来答。去右上角设置，通道已选好火山方舟 DeepSeek-V4-Pro 正式版，只填一次密钥就行，填完所有问答都走它。")
             } else {
-                reply("先生，密钥在，但接口地址或模型名是空的。去右上角设置选火山方舟 DeepSeek V3 通道，会自动补上；自定义通道请把两栏填满。")
+                reply("先生，密钥在，但接口地址或模型名是空的。去右上角设置选火山方舟 DeepSeek-V4-Pro 正式版通道，会自动补上；自定义通道请把两栏填满。")
             }
             return
         }
