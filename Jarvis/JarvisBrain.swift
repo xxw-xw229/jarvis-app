@@ -400,12 +400,12 @@ struct ModelChannel: Identifiable {
     static let presets: [ModelChannel] = [
         ModelChannel(id: "ark-deepseek-v3", name: "火山方舟 · DeepSeek V3（默认，免费额度）",
                      baseURL: "https://ark.cn-beijing.volces.com/api/v3",
-                     model: "deepseek-v3-241226",
-                     note: "用您方舟的免费额度，只填密钥。若报模型不存在，把模型名改成方舟控制台里的模型 ID 或 ep- 开头的接入点。"),
+                     model: "deepseek-v3-250324",
+                     note: "用您方舟的免费额度，只填密钥。模型名不用您管：对不上我会自动逐个试方舟的 DeepSeek 模型，试通了记住，下次直接用。"),
         ModelChannel(id: "ark-doubao", name: "火山方舟 · 豆包",
                      baseURL: "https://ark.cn-beijing.volces.com/api/v3",
                      model: "doubao-seed-1-6-251015",
-                     note: "同样走方舟免费额度，密钥和上面同一个。"),
+                     note: "同样走方舟免费额度，密钥和上面同一个。模型名对不上也会自动换着试、试通记住。"),
         ModelChannel(id: "zhipu", name: "智谱 GLM",
                      baseURL: "https://open.bigmodel.cn/api/paas/v4",
                      model: "glm-4-flash",
@@ -436,30 +436,151 @@ struct ModelClient {
 
     /// history：最近几轮 (是否用户, 内容)，让它记得上下文。
     func ask(_ prompt: String, history: [(Bool, String)] = [], memory: String = "") async throws -> String {
+        try await askResolved(prompt, history: history, memory: memory).answer
+    }
+
+    /// 同 ask，但把真正试通的模型名一起带回来，调用方写回设置记住，
+    /// 下次直接用它，不再逐个试。0.5 真机报「模型名对不上」就是栽在这里：
+    /// 旧候选只有 deepseek-v3 的三个旧 ID，方舟旧版本下线/账号没开通就全灭，
+    /// 还让先生去控制台改。0.6 不让先生折腾，自动试到通为止：
+    /// 1. 先试设置里当前的模型（记住的那个，通了零额外开销）；
+    /// 2. 不通就拉方舟官方模型列表（GET /models，账号可见的），
+    ///    把同家族（DeepSeek/豆包）的文本模型按新旧逐个试；
+    /// 3. 列表拉不到（旧接口/网络问题）就用扩充的静态候选兜底逐个试。
+    /// 失败的候选不产生回复、不耗额度；试通的那个就是这次的真回答。
+    /// 密钥/额度/网络问题不换候选，直接报，免得白试一圈。
+    func askResolved(_ prompt: String, history: [(Bool, String)] = [],
+                     memory: String = "") async throws -> (answer: String, modelUsed: String) {
+        var queue = staticCandidates
+        var tried = Set<String>()
+        var discovered = false
         var lastError: Error = NetError.badResponse
-        for candidate in modelCandidates {
+        var index = 0
+        while index < queue.count {
+            let candidate = queue[index]
+            index += 1
+            if tried.contains(candidate) { continue }
+            tried.insert(candidate)
             do {
-                return try await askOnce(prompt, history: history, memory: memory, modelName: candidate)
+                let answer = try await askOnce(prompt, history: history, memory: memory, modelName: candidate)
+                return (answer, candidate)
             } catch {
                 lastError = error
-                // 模型名不对才换下一个候选；密钥/网络问题直接报
-                if case ModelError.modelNotFound = error { continue }
-                throw error
+                // 模型名不对/没开通才换下一个候选；密钥/额度/网络问题直接报
+                guard case ModelError.modelNotFound = error else { throw error }
+                if !discovered {
+                    discovered = true
+                    // 方舟账号可见的同家族模型排到静态候选前面试（更新、更对账号）
+                    let found = await discoverArkModels()
+                        .filter { !tried.contains($0) && !queue.contains($0) }
+                    queue.insert(contentsOf: found, at: index)
+                }
+                if tried.count >= 16 { break }   // 上限防久等，正常试几个就通
             }
         }
         throw lastError
     }
 
-    /// 方舟上 DeepSeek V3 的模型 ID 有几个版本，预置的若不对自动换着试，省得先生折腾。
-    private var modelCandidates: [String] {
+    private var isArk: Bool {
+        baseURL.lowercased().contains("volces.com")
+    }
+
+    /// 静态候选兜底：方舟 DeepSeek 各版本 ID + 常用别名，新到旧排。
+    /// ep- 接入点是先生自己定的，只试它一个，不擅自换模型；
+    /// 非方舟通道也只试填的那个，不乱试别家的模型名。
+    private var staticCandidates: [String] {
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         var list = [cleanModel]
-        if baseURL.contains("volces.com"), cleanModel.hasPrefix("deepseek-v3") {
-            for alt in ["deepseek-v3-250324", "deepseek-v3-241226", "deepseek-v3"] where !list.contains(alt) {
-                list.append(alt)
-            }
+        guard isArk, !cleanModel.hasPrefix("ep-") else { return list }
+        let alts: [String]
+        if cleanModel.hasPrefix("deepseek") {
+            alts = ["deepseek-v3-2-251201", "deepseek-v3-1-terminus", "deepseek-v3-1-250821",
+                    "deepseek-v3-250324", "deepseek-v3-241226", "deepseek-v3",
+                    "deepseek-v3.2", "deepseek-v3.1", "deepseek-chat",
+                    "deepseek-v4-flash-ga-260731", "deepseek-v4-flash-260425",
+                    "deepseek-v3-2", "deepseek-v3-1"]
+        } else if cleanModel.hasPrefix("doubao") {
+            alts = ["doubao-seed-1-6-251015", "doubao-seed-1-6-flash-250715",
+                    "doubao-seed-1-6-250615", "doubao-seed-1-6-thinking-250715"]
+        } else {
+            alts = []
         }
+        for alt in alts where !list.contains(alt) { list.append(alt) }
         return list
+    }
+
+    /// 拉方舟官方模型列表，挑同家族、能聊天的文本模型。
+    /// 列表是「账号可见」，不等于已开通，所以只是候选排序，
+    /// 通不通仍以真调用为准；拉不到就返回空，靠静态候选兜底。
+    private func discoverArkModels() async -> [String] {
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isArk, !cleanModel.hasPrefix("ep-") else { return [] }
+        let family: String
+        if cleanModel.hasPrefix("deepseek") { family = "deepseek" }
+        else if cleanModel.hasPrefix("doubao") { family = "doubao" }
+        else { return [] }
+        let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = cleanBase.hasSuffix("/") ? String(cleanBase.dropLast()) : cleanBase
+        guard let url = URL(string: base + "/models") else { return [] }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 15
+        req.setValue("Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))",
+                     forHTTPHeaderField: "Authorization")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = json["data"] as? [[String: Any]] else { return [] }
+
+        // 偏好分：越小越先试。V3 家族在前，推理型（r1/thinking）垫底，免得又慢又贵。
+        func score(_ id: String) -> Int {
+            if family == "deepseek" {
+                if id.contains("deepseek-r1") { return 20 }
+                if id.contains("v3-2-251201") { return 0 }
+                if id.contains("v3-1-terminus") { return 1 }
+                if id.contains("v3-1-250821") { return 2 }
+                if id.contains("v3-250324") { return 3 }
+                if id.contains("v3-241226") { return 4 }
+                if id == "deepseek-v3" { return 5 }
+                if id.contains("deepseek-v3") { return 6 }
+                if id.contains("deepseek-v4-flash") { return 7 }
+                if id.contains("deepseek-v4") { return 8 }
+                if id.contains("deepseek-chat") { return 9 }
+                return 10
+            }
+            var s = 10
+            if id.contains("seed-1-6") { s = 0 }
+            else if id.contains("seed-2") { s = 2 }
+            else if id.contains("seed-1") { s = 4 }
+            if id.contains("thinking") { s += 6 }
+            return s
+        }
+
+        var picked: [(id: String, score: Int, order: Int)] = []
+        for (order, item) in items.enumerated() {
+            guard let id = item["id"] as? String, !id.isEmpty else { continue }
+            let lower = id.lowercased()
+            guard lower.hasPrefix(family) else { continue }
+            // 只挑文本聊天模型：图片/视频/语音/向量等一律不试
+            let banned = ["embedding", "seedream", "seedance", "tts", "asr",
+                          "audio", "image", "video", "vision", "character"]
+            if banned.contains(where: { lower.contains($0) }) { continue }
+            if let domain = item["domain"] as? String, !domain.isEmpty, domain != "LLM" { continue }
+            if let status = item["status"] as? String, !status.isEmpty,
+               status != "Published", status != "Retiring" { continue }
+            if let modalities = item["modalities"] as? [String: Any] {
+                if let inputs = modalities["input_modalities"] as? [String],
+                   !inputs.isEmpty, !inputs.contains("text") { continue }
+                if let outputs = modalities["output_modalities"] as? [String],
+                   !outputs.isEmpty, !outputs.contains("text") { continue }
+            }
+            // 已上线排前面，计划下线（仍可调用）排后面
+            let retiring = (item["status"] as? String) == "Retiring" ? 100 : 0
+            picked.append((id, score(lower) + retiring, order))
+        }
+        // 同分保持方舟返回顺序（创建时间降序，新的在前）
+        picked.sort { ($0.score, $0.order) < ($1.score, $1.order) }
+        return Array(picked.prefix(12).map { $0.id })
     }
 
     private func askOnce(_ prompt: String, history: [(Bool, String)], memory: String, modelName: String) async throws -> String {
@@ -468,7 +589,7 @@ struct ModelClient {
         guard let url = URL(string: base + "/chat/completions") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 45
+        req.timeoutInterval = 35
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         var messages: [[String: String]] = [[
@@ -496,27 +617,52 @@ struct ModelClient {
             else if let n = errDict?["code"] as? NSNumber { code = n.stringValue }
             else { code = "" }
             let combined = (msg + " " + code).lowercased()
-            // 密钥类错误不换候选模型，直接报
-            if status == 401 || status == 403 || combined.contains("key") || combined.contains("auth") {
+            // 额度/欠费：换哪个模型都一样，不白试，直接如实报
+            let quotaMarkers = ["accountoverdue", "overdue", "quota", "balance",
+                                "余额", "欠费", "额度不足", "insufficient"]
+            if quotaMarkers.contains(where: { combined.contains($0) }) {
+                throw ModelError.server("方舟那边的额度或余额拦住了，模型没法答")
+            }
+            // 密钥类错误不换候选模型，直接报（只认明确的密钥错误，
+            // 不再把所有 403 都误判成密钥问题，模型没开通也可能回 403）
+            let keyMarkers = ["invalidapikey", "invalid api key", "incorrect api key",
+                              "api key is invalid", "authenticationerror", "unauthorized",
+                              "密钥无效", "密钥错误"]
+            if status == 401 || keyMarkers.contains(where: { combined.contains($0) }) {
                 throw ModelError.badKey
             }
-            // 方舟模型/接入点不对常回 400（不只 404）：信息或代码含 model/endpoint/not found/不存在/
-            // InvalidEndpoint（大小写不敏感）都当模型名不对，换下一个候选 ID 再试
-            let modelMarkers = ["model", "endpoint", "not found", "notfound", "不存在", "invalidendpoint"]
+            // 模型名不对/没开通/不许用模型 ID 直调：换下一个候选自动再试。
+            // 方舟常见：InvalidEndpointOrModel.NotFound、ModelNotOpen（账号未开通）、
+            // InvalidEndpointOrModel.ModelIDAccessDisabled、UnsupportedModel，
+            // 状态码多为 404，也可能 400/403，都按模型问题处理。
+            let modelMarkers = ["invalidendpointormodel", "modelnotopen", "unsupportedmodel",
+                                "modelidaccessdisabled", "has not activated", "not activated",
+                                "does not exist", "invalid model", "unknown model", "no such model",
+                                "not found", "notfound", "不存在", "未开通", "没有开通",
+                                "invalidendpoint", "model", "endpoint"]
             let looksLikeModel = modelMarkers.contains(where: { combined.contains($0) })
-            if status == 404 || (status == 400 && looksLikeModel)
-                || combined.contains("not found") || combined.contains("不存在")
-                || combined.contains("invalidendpoint") {
+            if status == 404 || ((status == 400 || status == 403) && looksLikeModel) {
                 throw ModelError.modelNotFound(msg)
             }
             throw ModelError.server(msg)
         }
         let choices = json?["choices"] as? [[String: Any]]
         let message = choices?.first?["message"] as? [String: Any]
-        guard let content = message?["content"] as? String, !content.isEmpty else {
-            throw ModelError.server("模型没回话")
+        // content 可能是字符串，也可能是分段数组（新模型常见），两种都认
+        let content: String?
+        if let s = message?["content"] as? String {
+            content = s
+        } else if let parts = message?["content"] as? [[String: Any]] {
+            content = parts.compactMap { $0["text"] as? String }.joined()
+        } else {
+            content = nil
         }
-        return content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else {
+            // 模型通了却没回话（思考型模型常见）：当这个候选不可用，换下一个试
+            throw ModelError.modelNotFound("模型没回话")
+        }
+        return trimmed
     }
 }
 
@@ -527,7 +673,8 @@ enum ModelError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .modelNotFound:
-            return "先生，模型名对不上。去设置里把模型名改成方舟控制台里的模型 ID，或 ep- 开头的接入点，再试。"
+            // 候选已自动逐个试完仍不通才报这句；绝不让先生去控制台改模型名
+            return "先生，方舟的模型我都自动试了一遍，还是没通。不是您填错了，设置先别动，我这边继续查。"
         case .badKey:
             return "先生，密钥没通过。去设置里检查一下填的密钥对不对。"
         case .server(let m):

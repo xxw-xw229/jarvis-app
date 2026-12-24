@@ -448,7 +448,7 @@ struct ContentView: View {
             || modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "已填密钥，但接口地址/模型名是空的：选预置通道会自动补上，自定义通道请把两栏填满。"
         }
-        return "已填密钥：闲聊、问答、听不懂的指令全走大模型。"
+        return "已填密钥：闲聊、问答、听不懂的指令全走大模型。当前模型 \(modelName)，对不上会自动换着试，试通了记住，不用您改。"
     }
 
     private var settingsSheet: some View {
@@ -829,8 +829,10 @@ struct ContentView: View {
         if client.isConfigured {
             let material = hits.prefix(5).map { "标题：\($0.title)\n摘要：\($0.snippet)" }.joined(separator: "\n---\n")
             let prompt = "根据下面查到的公开结果，用管家口吻简短总结「\(topic)」给先生听，不超过150字，只用材料里的事实，不编造：\n\(material)"
-            if let summary = try? await client.ask(prompt) {
+            if let result = try? await client.askResolved(prompt) {
+                if result.modelUsed != modelName { modelName = result.modelUsed }   // 试通的模型记住
                 guard token == workToken else { return }
+                let summary = result.answer
                 thinking = false
                 reply(summary)
                 return
@@ -945,10 +947,11 @@ struct ContentView: View {
         reply("稍等，先生，我想想。", keepThinking: true)
         Task {
             do {
-                let answer = try await client.ask(text, history: Array(history), memory: jarvisMemory)
+                let result = try await client.askResolved(text, history: Array(history), memory: jarvisMemory)
+                if result.modelUsed != modelName { modelName = result.modelUsed }   // 试通的模型记住，下次直接用
                 guard token == workToken else { return }
                 thinking = false
-                reply(answer)
+                reply(result.answer)
             } catch {
                 guard token == workToken else { return }
                 thinking = false
