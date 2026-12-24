@@ -45,13 +45,13 @@ def main() -> int:
     if not app_exe or not (app / app_exe).exists():
         errors.append(f"Runner 可执行文件不存在: {app_exe or '(空)'}")
     # Runner.app 是 Xcode 模板生成的, 版本默认 1.0 不吃 target 设置;
-    # 打包前 stamp_runner_version.py 已盖成 1.1/11, 这里严格校验盖章结果。
+    # 打包前 stamp_runner_version.py 已盖成 1.2/12, 这里严格校验盖章结果。
     print(f"Runner.app  版本:      {app_plist.get('CFBundleShortVersionString', '?')} "
           f"(build {app_plist.get('CFBundleVersion', '?')})")
-    if str(app_plist.get("CFBundleShortVersionString", "")) != "1.1":
+    if str(app_plist.get("CFBundleShortVersionString", "")) != "1.2":
         errors.append(f"Runner 版本不对: {app_plist.get('CFBundleShortVersionString')}"
-                      "（应先跑 stamp_runner_version.py 盖 1.1）")
-    if str(app_plist.get("CFBundleVersion", "")) != "11":
+                      "（应先跑 stamp_runner_version.py 盖 1.2）")
+    if str(app_plist.get("CFBundleVersion", "")) != "12":
         errors.append(f"Runner build 号不对: {app_plist.get('CFBundleVersion')}"
                       "（应先跑 stamp_runner_version.py 盖 11）")
 
@@ -86,9 +86,9 @@ def main() -> int:
             errors.append(f".xctest 包类型不对: {plist.get('CFBundlePackageType')}")
         print(f"{xc.name}  版本:      {plist.get('CFBundleShortVersionString', '?')} "
               f"(build {plist.get('CFBundleVersion', '?')})")
-        if str(plist.get("CFBundleShortVersionString", "")) != "1.1":
+        if str(plist.get("CFBundleShortVersionString", "")) != "1.2":
             errors.append(f".xctest 版本不对: {plist.get('CFBundleShortVersionString')}")
-        if str(plist.get("CFBundleVersion", "")) != "11":
+        if str(plist.get("CFBundleVersion", "")) != "12":
             errors.append(f".xctest build 号不对: {plist.get('CFBundleVersion')}")
 
     if errors:
