@@ -55,6 +55,13 @@ def main() -> int:
         errors.append(f"Runner build 号不对: {app_plist.get('CFBundleVersion')}"
                       "（应先跑 stamp_runner_version.py 盖 8）")
 
+    # dSYM/调试符号绝不能进包: 真机 siboot 会把 .xctest.dSYM 里的
+    # DWARF 二进制当普通二进制重签, 报 __LINKEDIT is not the last
+    # segment; cannot be re-signed safely, 安装直接停。打包前必须剔除。
+    for p in sorted(app.rglob("*")):
+        if p.suffix in (".dSYM", ".bcsymbolmap") or p.name == "DWARF":
+            errors.append(f"包里残留调试文件（打包前须剔除）: {p.relative_to(app)}")
+
     plugins = app / "PlugIns"
     xctests = sorted(plugins.glob("*.xctest")) if plugins.is_dir() else []
     if not xctests:
