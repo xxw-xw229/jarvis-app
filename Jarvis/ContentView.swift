@@ -23,6 +23,7 @@ struct ChatLine: Identifiable {
 struct ContentView: View {
     @StateObject private var speech = SpeechRecognizer()
     @StateObject private var speaker = Speaker()
+    @StateObject private var pairing = PairingController()   // 配对拉起操控组件（1.1 spike）
     @State private var lines: [ChatLine] = []
     @State private var pending: JarvisAction?
     @State private var showSettings = false
@@ -617,23 +618,11 @@ struct ContentView: View {
                     Text("记忆").foregroundStyle(cyan).font(.caption.weight(.semibold)).tracking(2)
                 }
                 .listRowBackground(Color.white.opacity(0.05))
-                Section {
-                    HStack {
-                        Text("操控组件 JarvisRunner").font(.subheadline)
-                        Spacer()
-                        Text(runnerStatus).font(.footnote).foregroundStyle(.white.opacity(0.6))
-                    }
-                    Button("检查操控组件是否在线") { checkRunner() }
-                    Text("操控组件是单独的测试通道程序（看屏幕、点按、打字），要占一个免费签名名额。它没有界面，不要点它的桌面图标，点开闪退是正常的；它要由贾维斯配对后拉起。配对和回环没走完之前贾维斯还不能控制屏幕，这里只如实显示连没连上，不假装能控。付款、Face ID、验证码永远本人确认。")
-                        .font(.footnote).foregroundStyle(.white.opacity(0.55))
-                } header: {
-                    Text("控制屏幕（操控组件）").foregroundStyle(cyan).font(.caption.weight(.semibold)).tracking(2)
-                }
-                .listRowBackground(Color.white.opacity(0.05))
+                pairingSection
                 Section {
                     Text("能干的都在：聊天问答、查天气、内部比价、查新闻搜索、提醒备忘、记住偏好、打开软件、微信复制打开、导航、打电话发短信先确认、运行快捷指令、状态汇报。主界面只留圆环和对话，功能没丢。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
-                    Text("贾维斯 1.0 · 脑子 DeepSeek-V4-Pro 正式版 · 付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
+                    Text("贾维斯 1.1（配对 spike）· 脑子 DeepSeek-V4-Pro 正式版 · 付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
                 }
                 .listRowBackground(Color.white.opacity(0.05))
@@ -659,6 +648,58 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
     }
 
+
+    /// 控制屏幕（1.1 spike）：开始配对/连接按钮、配对码、原始报错原样显示。
+    /// 配对没走完之前不假装能控；失败分类（配对/回环/镜像/拉起/令牌）+ 原始日志可复制。
+    private var pairingSection: some View {
+        Section {
+            HStack {
+                Text("操控组件 JarvisRunner").font(.subheadline)
+                Spacer()
+                Text(runnerStatus).font(.footnote).foregroundStyle(.white.opacity(0.6))
+            }
+            HStack {
+                Text("配对状态").font(.subheadline)
+                Spacer()
+                Text(pairing.stageText).font(.footnote).foregroundStyle(cyan)
+            }
+            if let pin = pairing.pinText {
+                Text("配对码：\(pin)")
+                    .font(.system(size: 28, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                Text("去手机「设置 → 隐私与安全性 → 开发者模式」，点「与贾维斯配对」，输入这个码。")
+                    .font(.footnote).foregroundStyle(.white.opacity(0.55))
+            }
+            if !pairing.detail.isEmpty {
+                Text(pairing.detail).font(.footnote).foregroundStyle(.white.opacity(0.75))
+            }
+            Button(pairing.isPaired ? "重新配对" : "开始配对") { pairing.startPairing() }
+                .disabled(pairing.busy)
+            Button("连接操控组件") { pairing.connect() }
+                .disabled(pairing.busy || !pairing.isPaired)
+            HStack {
+                Button("停止") { pairing.stop() }
+                Spacer()
+                Button("检查是否在线") { checkRunner() }
+            }
+            if pairing.isPaired {
+                Button("删除配对（重新来）", role: .destructive) { pairing.deletePairing() }
+                    .disabled(pairing.busy)
+            }
+            if !pairing.rawLog.isEmpty {
+                Text(pairing.rawLog.joined(separator: "\n"))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .textSelection(.enabled)
+                Button("清空日志") { pairing.clearLog() }.font(.footnote)
+            }
+            Text("操控组件是单独的测试通道程序（看屏幕、点按、打字），没有界面，不要点它的桌面图标，点开闪退是正常的；它要由贾维斯配对后拉起。配对前：连 Wi-Fi、开 WireGuard 里的 Loopback、关掉 a-Shell。配对和连接没走完之前贾维斯还不能控制屏幕，这里只如实显示状态和原始报错，不假装能控。付款、Face ID、验证码永远本人确认。")
+                .font(.footnote).foregroundStyle(.white.opacity(0.55))
+        } header: {
+            Text("控制屏幕（操控组件）").foregroundStyle(cyan).font(.caption.weight(.semibold)).tracking(2)
+        }
+        .listRowBackground(Color.white.opacity(0.05))
+    }
 
     /// 只探活：问本机操控组件在不在，不发任何点按/打字指令。
     private func checkRunner() {
