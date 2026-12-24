@@ -12,6 +12,9 @@ workflows:
         script: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+      - name: 交叉编译 Rust 配对核心
+        script: |
+          sh scripts/build_jarvis_core.sh
       - name: 不签名编译
         script: |
           set -o pipefail
@@ -37,6 +40,7 @@ workflows:
           ls -lh Jarvis-unsigned.ipa
     artifacts:
       - Jarvis-unsigned.ipa
+      - core/Cargo.lock
 
   ios-runner-unsigned:
     name: JarvisRunner unsigned build

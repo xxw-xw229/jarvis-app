@@ -284,3 +284,26 @@
 按钮底下；圆环 272→248，对话区 layoutPriority 填满下半屏（最小
 170，长答复可滑）。版本 0.9 build 9（主软件与操控组件同号，盖章/
 校验脚本同步）。未云编译、未真机验收，不说已修好。
+
+## 1.0 与 1.1（配对 spike）
+
+1.0 布局彻底重排（GeometryReader 锁屏宽、设置放底部固定大按钮栏、
+对话区明确高度），真机截图已确认设置页能打开（声音/查价/通道都在）。
+
+1.1 把配对 core 接入工程做 spike（版本 1.1 build 11，主软件与
+Runner 同号，盖章/校验脚本同步）：
+- Rust 核心 `core/`（我们自己的代码 + MIT 的 idevice，pin commit）
+  交叉编译 aarch64-apple-ios 静态库，Codemagic `ios-unsigned` 在
+  xcodebuild 前跑 `scripts/build_jarvis_core.sh`，校验 C ABI 符号，
+  `core/Cargo.lock` 作为产物回收待提交。核心编进主 App，不占签名名额。
+- Swift 侧 `Pairing/PairingController.swift` + `Pairing/DDIStore.swift`
+  已进 Xcode 工程，桥接头 `Jarvis/Jarvis-Bridging-Header.h`；
+  Info.plist 声明本地网络用途与 `_remotepairing-pairable-host._tcp`
+  Bonjour 类型。
+- 设置页「控制屏幕」新增：配对状态、开始配对/重新配对、连接操控组件、
+  停止、删除配对、配对码大字显示、原始日志（阶段分类+原始报错，
+  可选中复制，令牌与配对文件内容不进日志）。
+- DDI 运行时下载 + BuildManifest SHA-384 逐文件校验，对不上停。
+- spike 边界：未云编译、未真机验证前，不说能配对、能挂 DDI、
+  能拉起、能控屏。哪一步失败就看设置页原始报错分类修那一步，
+  不让用户反复试错。方案与卡点见 `docs/PAIRING-PLAN.md`。
