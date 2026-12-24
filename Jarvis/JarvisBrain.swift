@@ -6,7 +6,9 @@ struct JarvisBrain {
 
     /// 只在他主动打招呼时回一句；打开软件不问候（ContentView 已取消上线播报）。
     static func greeting() -> String {
-        "先生，我在。您说。"
+        // 每次都同一句最像机器，按分钟轮换几句真人说法
+        let lines = ["在呢，先生。您说。", "先生，我在听。", "嗯，您说，我听着呢。", "来了，先生。什么事？"]
+        return lines[Calendar.current.component(.minute, from: Date()) % lines.count]
     }
 
     static func statusReport() -> String {
@@ -35,7 +37,8 @@ struct JarvisBrain {
             let body = clean(text, removing: ["帮我", "请", "记住", "记一下"])
             if !body.isEmpty { return .remember(text: body) }
         }
-        if text.contains("几点") || text.contains("现在时间") || text.contains("今天几号") || text.contains("星期几") {
+        if (text.contains("几点") || text.contains("现在时间") || text.contains("今天几号") || text.contains("星期几"))
+            && text.count <= 10 {
             let f = DateFormatter()
             f.locale = Locale(identifier: "zh_CN")
             f.dateFormat = "M月d日 EEEE，现在 HH:mm"
@@ -87,11 +90,10 @@ struct JarvisBrain {
             let body = clean(text, removing: ["帮我", "备忘录", "备忘", "记下来", "记一下"])
             return .note(text: body)
         }
-        // 翻译
-        if text.contains("翻译") {
-            let body = clean(text, removing: ["帮我", "翻译一下", "翻译", "成中文", "成英文"])
-            if !body.isEmpty { return .translate(text: body) }
-            return .openApp(name: "翻译", url: URL(string: "translate://")!)
+        // 翻译交大模型内部译完直接说，不跳外部翻译网页（更智能也不用来回切）；
+        // 只有明确说「打开翻译」才开翻译软件（走下面打开软件匹配）
+        if text.contains("翻译") && !text.contains("打开") {
+            return .replyOnly("__UNKNOWN__")
         }
         // 比价：含比价/多少钱/哪个便宜才明确比价；裸「买」只在「买+明确商品、短句、无疑问词」时比价。
         // 「我想买房怎么办」「买这个划算吗」是问意见，交大模型，不比价。
@@ -146,8 +148,9 @@ struct JarvisBrain {
                 break
             }
             if let action = KnownApps.match(text) { return action }
-            let name = clean(text, removing: ["帮我", "打开", "开一下", "启动"])
-            return .replyOnly("先生，「\(name)」我还不会开。微信、淘宝、京东、抖音、美团、B站这些我都可以。")
+            // 不认识的软件名交大模型判断：可能是听错了、也可能是别的说法，
+            // 让它结合上下文回应，比本地硬报一串名单更像真人
+            return .replyOnly("__UNKNOWN__")
         }
         if let action = KnownApps.matchExact(text) { return action }
         // 新闻：自己查自己总结播报，不只打开网页
@@ -595,6 +598,27 @@ struct ModelClient {
         return Array(picked.prefix(12).map { $0.id })
     }
 
+    /// 真人管家人设：口语、短句、先结论、不念清单、不说 AI 套话。
+    /// 当前时间和电量直接喂给它，问时间/电量不用本地规则截胡。
+    static func systemPrompt() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy年M月d日 EEEE HH:mm"
+        return """
+        你是贾维斯，钢铁侠身边的智能管家，现在陪着小谢先生。说话要像真人，不要像 AI。
+        现在是\(f.string(from: Date()))。\(BatteryLevel.text)
+        规矩：
+        1. 口语说话，用短句，像当面聊天。称呼他「先生」，但别每句都喊，喊多了假。
+        2. 先说结论，再补一句理由。简单问题一两句说完，别写小作文；他问得细，你再展开。
+        3. 不许说「作为AI」「我是一个语言模型」「希望对您有所帮助」「综上所述」这类套话，也不许列一二三四的清单，除非他明确要你列。
+        4. 接着上文聊，记住他刚说过什么，「那个」「它」「刚才那个」要听懂指什么，别每句都当新话题。
+        5. 有自己的判断和态度，该提醒就提醒，该调侃一句就调侃一句，英式管家那种克制的幽默，别油腻别谄媚。
+        6. 听不懂或者拿不准，就自然地反问一句，别硬猜、别编。价格、新闻、事实不知道就直说不知道。
+        7. 他让你办事，你先答应下来并说清你会怎么做；付款、删除、发消息这类，等他点头你再动，绝不自作主张。
+        8. 回答会被语音念出来，所以别用星号、井号、表格、链接这些书面符号，数字和单位说成人话。
+        """
+    }
+
     private func askOnce(_ prompt: String, history: [(Bool, String)], memory: String, modelName: String) async throws -> String {
         let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = cleanBase.hasSuffix("/") ? String(cleanBase.dropLast()) : cleanBase
@@ -606,16 +630,17 @@ struct ModelClient {
         req.setValue("Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         var messages: [[String: String]] = [[
             "role": "system",
-            "content": "你是贾维斯，钢铁侠的智能管家，正在为小谢先生服务。用中文回答，称呼他为先生，简短、靠谱、有分寸，带一点英式管家的幽默和调侃但不油腻，一般不超过150字。懂上下文，接着上文聊。不知道就如实说不知道，不编造价格、新闻和事实。涉及付款、删除、发送消息，只给建议，等本人确认。",
+            "content": Self.systemPrompt(),
         ]]
         if !memory.isEmpty {
             messages.append(["role": "system", "content": "先生让你记住的偏好和事：\(memory)。回答时自然用上，不要逐条复述。"])
         }
-        for (fromUser, text) in history.suffix(6) {
+        for (fromUser, text) in history.suffix(12) {
             messages.append(["role": fromUser ? "user" : "assistant", "content": text])
         }
         messages.append(["role": "user", "content": prompt])
-        let body: [String: Any] = ["model": modelName, "messages": messages, "temperature": 0.7]
+        let body: [String: Any] = ["model": modelName, "messages": messages,
+                                   "temperature": 0.85, "max_tokens": 700]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0

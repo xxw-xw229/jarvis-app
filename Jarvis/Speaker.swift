@@ -28,6 +28,73 @@ final class Speaker: ObservableObject {
         synth.delegate = delegateBox
     }
 
+    /// 系统里最自然的中文音色：优先先生在设置里选的，其次高级版/增强版音色，
+    /// 再按已知更自然的音色名排，最后才用系统默认。方舟语音合成免费额度只有
+    /// 约 5000 字符且要另行开通、接口也不同，接了很快耗尽还要先生折腾，
+    /// 所以用系统最佳音色（设置里可下载高级版，下载后自动优先用）。
+    static func chineseVoices() -> [AVSpeechSynthesisVoice] {
+        let zh = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("zh") }
+        func rank(_ v: AVSpeechSynthesisVoice) -> Int {
+            var r = 0
+            switch v.quality {
+            case .premium: r += 0
+            case .enhanced: r += 10
+            default: r += 20
+            }
+            // 已知更接近真人的中文音色优先（不同系统版本名字略有差异，模糊匹配）
+            let natural = ["tingting", "ting-ting", "li-mu", "limu", "yu-shu", "yushu",
+                           "mei-jia", "meijia", "sin-ji", "sinji", "xiao", "yun", "han"]
+            let id = (v.identifier + " " + v.name).lowercased()
+            if let i = natural.firstIndex(where: { id.contains($0) }) { r += i }
+            else { r += 15 }
+            if v.language == "zh-CN" { r -= 3 }
+            return r
+        }
+        return zh.sorted { rank($0) < rank($1) }
+    }
+
+    static func bestVoice() -> AVSpeechSynthesisVoice? {
+        let picked = UserDefaults.standard.string(forKey: "voiceIdentifier") ?? ""
+        if !picked.isEmpty,
+           let v = AVSpeechSynthesisVoice.speechVoices().first(where: { $0.identifier == picked }) {
+            return v
+        }
+        return chineseVoices().first ?? AVSpeechSynthesisVoice(language: "zh-CN")
+    }
+
+    static var bestVoiceDescription: String {
+        guard let v = bestVoice() else { return "系统默认中文音色" }
+        let q: String
+        switch v.quality {
+        case .premium: q = "高级版"
+        case .enhanced: q = "增强版"
+        default: q = "标准版"
+        }
+        return "\(v.name)（\(q)）"
+    }
+
+    /// 念之前洗掉书面符号：星号井号链接念出来最像机器，一律去掉；
+    /// 长句按标点断成短句逐句念、句间留自然停顿，像真人说话换气。
+    static func spokenChunks(_ text: String) -> [String] {
+        var t = text
+        t = t.replacingOccurrences(of: "https?://\\S+", with: "", options: .regularExpression)
+        for ch in ["*", "#", "`", "_", ">", "|"] { t = t.replacingOccurrences(of: ch, with: "") }
+        t = t.replacingOccurrences(of: "——", with: "，")
+        var chunks: [String] = []
+        var cur = ""
+        for ch in t {
+            cur.append(ch)
+            if "。！？!?；;".contains(ch) || (ch == "，" && cur.count >= 28) {
+                let c = cur.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !c.isEmpty { chunks.append(c) }
+                cur = ""
+            }
+        }
+        let tail = cur.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { chunks.append(tail) }
+        return chunks.isEmpty ? [t] : chunks
+    }
+
     func speak(_ text: String, onDone: (() -> Void)? = nil) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else {
@@ -55,15 +122,27 @@ final class Speaker: ObservableObject {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try? session.setActive(true)
-        let utterance = AVSpeechUtterance(string: clean)
-        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-        utterance.rate = 0.52
-        utterance.pitchMultiplier = 0.95
-        utterance.volume = 1.0
-        currentUtterance = utterance
+        // 语速/音调读设置（默认比系统略慢一点、音调自然，不捏嗓子）
+        let rate = UserDefaults.standard.object(forKey: "voiceRate") as? Double ?? 0.48
+        let pitch = UserDefaults.standard.object(forKey: "voicePitch") as? Double ?? 1.0
+        let voice = Self.bestVoice()
+        let chunks = Self.spokenChunks(clean)
+        var last: AVSpeechUtterance?
+        for (i, chunk) in chunks.enumerated() {
+            let u = AVSpeechUtterance(string: chunk)
+            u.voice = voice
+            // 长句稍慢、短句稍快，带一点真人语速起伏，不一条直线念到底
+            u.rate = Float(min(0.62, max(0.38, rate + (chunk.count > 30 ? -0.015 : 0.01))))
+            u.pitchMultiplier = Float(min(1.15, max(0.85, pitch)))
+            u.volume = 1.0
+            if i > 0 { u.preUtteranceDelay = 0.16 }        // 句间换气停顿
+            u.postUtteranceDelay = i == chunks.count - 1 ? 0 : 0.05
+            last = u
+            synth.speak(u)
+        }
+        currentUtterance = last   // 只认最后一句说完才回调，中间句不误触发
         currentOnDone = onDone
         isSpeaking = true
-        synth.speak(utterance)
     }
 
     /// 立刻停念，不触发任何回调。打断/退下/关语音都走这里。

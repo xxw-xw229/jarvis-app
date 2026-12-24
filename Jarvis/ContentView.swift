@@ -40,6 +40,9 @@ struct ContentView: View {
     /// 查价方式开关：internal=内部自己查完播报（默认，不跳外部）；
     /// external=打开手机软件查（跳京东搜索，回来说「打开淘宝/拼多多」语音切换）
     @AppStorage("priceCheckMode") private var priceCheckMode = "internal"
+    @AppStorage("voiceRate") private var voiceRate = 0.48
+    @AppStorage("voicePitch") private var voicePitch = 1.0
+    @AppStorage("voiceIdentifier") private var voiceIdentifier = ""
     @State private var continuousActive = true   // 本次打开的连续听开关，说「退下」关
     @State private var modelKey = ""
     @State private var lastHandledText = ""
@@ -62,13 +65,12 @@ struct ContentView: View {
             background
             VStack(spacing: 0) {
                 header
-                Spacer(minLength: 10)
-                orbSection
-                stateLine.padding(.top, 30)
-                statusDetail.padding(.top, 12)
-                Spacer(minLength: 10)
-                latestExchange
-                bottomHint.padding(.top, 16)
+                hudTopBar.padding(.top, 10)
+                orbSection.padding(.top, 6)
+                stateLine.padding(.top, 18)
+                statusDetail.padding(.top, 8)
+                latestExchange.padding(.top, 14)
+                bottomHint.padding(.top, 10)
             }
             .padding(.horizontal, 26)
             .padding(.bottom, 14)
@@ -181,14 +183,85 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
-    private var orbSection: some View {
-        Button { orbTapped() } label: {
-            HoloOrb(listening: speech.isListening, speaking: speaker.isSpeaking, thinking: thinking,
-                    level: CGFloat(speech.level), cyan: cyan)
-                .frame(width: 292, height: 292)
+    /// 电影全息界面式数据条：时间/电量/脑子/查价方式，一眼看清系统状态
+    private var hudTopBar: some View {
+        TimelineView(.periodic(from: .now, by: 20)) { ctx in
+            HStack(spacing: 0) {
+                hudCell("TIME", timeText(ctx.date))
+                hudDivider
+                hudCell("POWER", batteryText)
+                hudDivider
+                hudCell("CORE", modelName.isEmpty ? "—" : shortModel)
+                hudDivider
+                hudCell("MODE", priceCheckMode == "external" ? "打开软件查" : "内部查")
+            }
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(cyan.opacity(0.18), lineWidth: 0.5))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(speech.isListening ? "正在听，点一下暂停" : "点圆环说话")
+    }
+    private func hudCell(_ label: String, _ value: String) -> some View {
+        VStack(spacing: 2) {
+            Text(label).font(.system(size: 8, weight: .semibold, design: .monospaced))
+                .tracking(2).foregroundStyle(cyan.opacity(0.55))
+            Text(value).font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.88)).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+    private var hudDivider: some View {
+        Rectangle().fill(cyan.opacity(0.15)).frame(width: 0.5, height: 26)
+    }
+    private func timeText(_ d: Date) -> String {
+        let f = DateFormatter(); f.dateFormat = "HH:mm"; return f.string(from: d)
+    }
+    private var batteryText: String {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let l = UIDevice.current.batteryLevel
+        return l < 0 ? "—" : "\(Int(l * 100))%"
+    }
+    private var shortModel: String {
+        if modelName.contains("v4-pro") { return "V4-Pro" }
+        if modelName.contains("v4-1") { return "V4.1-Flash" }
+        if modelName.contains("v4-flash") { return "V4-Flash" }
+        if modelName.contains("glm") { return "GLM" }
+        if modelName.contains("doubao") { return "豆包" }
+        return String(modelName.prefix(10))
+    }
+
+    private var orbSection: some View {
+        ZStack {
+            // 圆环两侧的数据弧标注，像电影里全息界面围着核心的数据层
+            HStack {
+                VStack(alignment: .leading, spacing: 14) {
+                    sideData("VOICE", voiceReply ? "开" : "关")
+                    sideData("听", continuousMode ? "连续" : "单句")
+                    sideData("记忆", jarvisMemory.isEmpty ? "无" : "\(jarvisMemory.split(separator: "\n").count)条")
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 14) {
+                    sideData("状态", stateLabel)
+                    sideData("上次比价", lastPriceKeyword.isEmpty ? "—" : lastPriceKeyword)
+                    sideData("话题", lastTopic.isEmpty ? "—" : String(lastTopic.prefix(6)))
+                }
+            }
+            .padding(.horizontal, 2)
+            Button { orbTapped() } label: {
+                HoloOrb(listening: speech.isListening, speaking: speaker.isSpeaking, thinking: thinking,
+                        level: CGFloat(speech.level), cyan: cyan)
+                    .frame(width: 252, height: 252)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(speech.isListening ? "正在听，点一下暂停" : "点圆环说话")
+        }
+    }
+    private func sideData(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label).font(.system(size: 8, weight: .semibold, design: .monospaced))
+                .tracking(1.5).foregroundStyle(cyan.opacity(0.5))
+            Text(value).font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+        }
     }
 
     /// 点圆环：听的时候点=暂停；思考/播报时点=打断并开始听；待命时点=开始听。
@@ -279,32 +352,47 @@ struct ContentView: View {
             .animation(.easeInOut(duration: 0.25), value: stateDetail)
     }
 
-    /// 只显示最近一问一答：问的小字淡色，答的白字放大；历史仍在后台供大模型上下文。
+    /// 对话完整显示：全部问答都在下面，文字不截断、自动滚到最新一句，
+    /// 长答复上下滑着看全。主界面仍无按钮无打字框。
     private var latestExchange: some View {
-        let lastUser = lines.last(where: { $0.fromUser })
-        let lastJarvis = lines.last(where: { !$0.fromUser })
-        return VStack(alignment: .leading, spacing: 10) {
-            Rectangle().fill(.white.opacity(0.09)).frame(height: 0.5)
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if let lastUser {
-                        Text(lastUser.text)
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.45))
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle().fill(cyan.opacity(0.25)).frame(height: 0.5)
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if lines.isEmpty {
+                            Text("先生，直接跟我说话就行。")
+                                .font(.subheadline).foregroundStyle(.white.opacity(0.4))
+                                .padding(.top, 10)
+                        }
+                        ForEach(lines) { line in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(line.fromUser ? "先生" : "贾维斯")
+                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                    .tracking(2)
+                                    .foregroundStyle(line.fromUser ? .white.opacity(0.35) : cyan.opacity(0.7))
+                                Text(line.text)
+                                    .font(.system(size: line.fromUser ? 15 : 17))
+                                    .lineSpacing(5)
+                                    .foregroundStyle(line.fromUser ? .white.opacity(0.55) : .white.opacity(0.96))
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(line.id)
+                        }
                     }
-                    if let lastJarvis {
-                        Text(lastJarvis.text)
-                            .font(.system(size: 17, weight: .regular))
-                            .lineSpacing(4)
-                            .foregroundStyle(.white.opacity(0.95))
-                            .textSelection(.enabled)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .onChange(of: lines.count) { _, _ in
+                    if let last = lines.last {
+                        withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(last.id, anchor: .bottom) }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(height: 148)
-        .animation(.easeOut(duration: 0.3), value: lines.count)
+        .frame(maxHeight: .infinity)
     }
 
     private var bottomHint: some View {
@@ -380,6 +468,34 @@ struct ContentView: View {
                 }
                 .listRowBackground(Color.white.opacity(0.05))
                 Section {
+                    Picker("声音", selection: $voiceIdentifier) {
+                        Text("自动选最自然的（当前：\(Speaker.bestVoiceDescription)）").tag("")
+                        ForEach(Speaker.chineseVoices(), id: \.identifier) { v in
+                            Text("\(v.name) · \(v.language)").tag(v.identifier)
+                        }
+                    }
+                    HStack {
+                        Text("语速").font(.subheadline)
+                        Slider(value: $voiceRate, in: 0.38...0.60)
+                        Text(voiceRate < 0.46 ? "慢" : (voiceRate > 0.52 ? "快" : "自然"))
+                            .font(.footnote).foregroundStyle(.white.opacity(0.55)).frame(width: 32)
+                    }
+                    HStack {
+                        Text("音调").font(.subheadline)
+                        Slider(value: $voicePitch, in: 0.85...1.15)
+                        Text(voicePitch < 0.95 ? "低沉" : (voicePitch > 1.05 ? "明亮" : "自然"))
+                            .font(.footnote).foregroundStyle(.white.opacity(0.55)).frame(width: 32)
+                    }
+                    Button("试听一句") {
+                        speaker.speak("先生，我是贾维斯。以后就用这个声音陪您说话，听着还顺耳吗？")
+                    }
+                    Text("想要更像真人的声音：去手机「设置 → 辅助功能 → 朗读内容 → 声音」下载中文高级版音色，下载完贾维斯会自动优先用它。")
+                        .font(.footnote).foregroundStyle(.white.opacity(0.55))
+                } header: {
+                    Text("声音（选最自然的中文音色）").foregroundStyle(cyan).font(.caption.weight(.semibold)).tracking(2)
+                }
+                .listRowBackground(Color.white.opacity(0.05))
+                Section {
                     Picker("查价方式", selection: $priceCheckMode) {
                         Text("内部自己查").tag("internal")
                         Text("打开手机软件查").tag("external")
@@ -439,7 +555,35 @@ struct ContentView: View {
                 }
                 .listRowBackground(Color.white.opacity(0.05))
                 Section {
-                    Text("付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
+                    if jarvisMemory.isEmpty {
+                        Text("还没记住什么。跟我说「记住……」我就存下来，以后照着来。")
+                            .font(.footnote).foregroundStyle(.white.opacity(0.55))
+                    } else {
+                        Text(jarvisMemory).font(.footnote).foregroundStyle(.white.opacity(0.8))
+                        Button("清空记忆", role: .destructive) { jarvisMemory = "" }
+                    }
+                    if !lastPriceKeyword.isEmpty {
+                        HStack {
+                            Text("上次比价：\(lastPriceKeyword)").font(.footnote)
+                            Spacer()
+                            Button("清除") { lastPriceKeyword = "" }.font(.footnote)
+                        }
+                    }
+                    if !lastTopic.isEmpty {
+                        HStack {
+                            Text("上次话题：\(lastTopic)").font(.footnote)
+                            Spacer()
+                            Button("清除") { lastTopic = "" }.font(.footnote)
+                        }
+                    }
+                } header: {
+                    Text("记忆").foregroundStyle(cyan).font(.caption.weight(.semibold)).tracking(2)
+                }
+                .listRowBackground(Color.white.opacity(0.05))
+                Section {
+                    Text("能干的都在：聊天问答、查天气、内部比价、查新闻搜索、提醒备忘、记住偏好、打开软件、微信复制打开、导航、打电话发短信先确认、运行快捷指令、状态汇报。主界面只留圆环和对话，功能没丢。")
+                        .font(.footnote).foregroundStyle(.white.opacity(0.55))
+                    Text("贾维斯 0.7 · 脑子 DeepSeek-V4-Pro 正式版 · 付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
                 }
                 .listRowBackground(Color.white.opacity(0.05))
@@ -856,10 +1000,12 @@ struct ContentView: View {
             }
             return
         }
-        let history = lines.dropLast().suffix(6).map { ($0.fromUser, $0.text) }
+        let history = lines.dropLast().suffix(12).map { ($0.fromUser, $0.text) }
         thinking = true
         thinkingText = "正在想…"
-        reply("稍等，先生，我想想。", keepThinking: true)
+        let fillers = ["嗯，我想想。", "稍等，先生。", "我看看啊。", "好，我琢磨一下。"]
+        reply(fillers[Calendar.current.component(.second, from: Date()) % fillers.count],
+              keepThinking: true)
         Task {
             do {
                 let result = try await client.askResolved(text, history: Array(history), memory: jarvisMemory)
