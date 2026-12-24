@@ -61,7 +61,8 @@ workflows:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM=""
+            DEVELOPMENT_TEAM="" \
+            DEBUG_INFORMATION_FORMAT=dwarf
       - name: 验证 .xctest 嵌套结构并打包未签名 ipa
         script: |
           set -e
@@ -70,12 +71,18 @@ workflows:
           RUNNER_APP="$(find "$PRODUCTS" -maxdepth 1 -name '*-Runner.app' | sort | head -1)"
           test -n "$RUNNER_APP"
           echo "Runner: $RUNNER_APP"
+          # 真机 siboot 报错: PlugIns/*.xctest.dSYM/.../DWARF/... 
+          # __LINKEDIT is not the last segment; cannot be re-signed safely
+          # dSYM 是调试符号, 签名工具会把它当二进制重签而失败, 打包前全剔除。
+          find "$RUNNER_APP" \( -name '*.dSYM' -o -name '*.bcsymbolmap' \) -prune -print -exec rm -rf {} +
           find "$RUNNER_APP" -maxdepth 3 | sort
           python3 scripts/stamp_runner_version.py "$RUNNER_APP"
           python3 scripts/verify_runner_bundle.py "$RUNNER_APP"
           rm -rf Payload JarvisRunner-unsigned.ipa
           mkdir Payload
           cp -R "$RUNNER_APP" Payload/
+          find Payload \( -name '*.dSYM' -o -name '*.bcsymbolmap' \) -prune -exec rm -rf {} +
+          test -z "$(find Payload -name '*.dSYM' -print -quit)"
           zip -qry JarvisRunner-unsigned.ipa Payload
           ls -lh JarvisRunner-unsigned.ipa
     artifacts:
