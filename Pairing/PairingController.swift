@@ -2,8 +2,10 @@ import Foundation
 import Combine
 import Security
 import UserNotifications
+import Network
+import UIKit
 
-/// 配对拉起状态机（1.1 spike，已接入工程，未真机验证）。
+/// 配对拉起状态机（1.2：Bonjour 发布修复，未真机验证）。
 /// 流程见 docs/PAIRING-PLAN.md：广播配对 → 回环 → 隧道 → DDI → 拉起 → 探活。
 /// 规矩：失败把 Rust 核心回传的原始报错原样显示在设置页并分类，
 /// 不假装已连接；配对文件只存本机 Application Support（Complete 保护、
@@ -74,6 +76,11 @@ final class PairingController: NSObject, ObservableObject {
     }
 
     private var netService: NetService?
+    private var publishAttempt = 0
+    private var lastAdvertise: (name: String, port: Int32, txt: [String: Data])?
+    private var probeListener: NWListener?
+    private var probeBrowser: NWBrowser?
+    private var bgTask: UIBackgroundTaskIdentifier = .invalid
 
     override init() {
         stage = FileManager.default.fileExists(atPath: Self.pairingPath.path)
@@ -116,6 +123,19 @@ final class PairingController: NSObject, ObservableObject {
             busy = false
             return
         }
+        publishAttempt = 0
+        beginBackgroundKeepAlive()
+        // 先用探针服务把「本地网络」授权弹窗在前台逼出来并等它落定，
+        // 再启动核心广播。1.1 直接发 pairable-host：弹窗/授权未落定时
+        // mDNSResponder 先报已发布、约 11 秒后 didNotPublish -72000/10，
+        // 用户事后在设置里打开本地网络也救不回那次发布。
+        Task { @MainActor in
+            await self.requestLocalNetworkAuthorization()
+            self.launchPairHostCore()
+        }
+    }
+
+    private func launchPairHostCore() {
         let path = Self.pairingPath.path
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         // jarvis_pair_host 阻塞到配对完成/失败，必须放后台队列；
@@ -136,8 +156,80 @@ final class PairingController: NSObject, ObservableObject {
                 }
                 self.netService?.stop()
                 self.netService = nil
+                self.endBackgroundKeepAlive()
             }
         }
+    }
+
+    /// 配对时用户要切到系统设置，申请后台时间保住广播与监听不被挂起。
+    private func beginBackgroundKeepAlive() {
+        endBackgroundKeepAlive()
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "jarvis-pairing") { [weak self] in
+            Task { @MainActor in self?.endBackgroundKeepAlive() }
+        }
+    }
+    private func endBackgroundKeepAlive() {
+        if bgTask != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTask)
+            bgTask = .invalid
+        }
+    }
+
+    /// 本地网络授权探针：NWListener+NWBrowser 用自有探针类型
+    /// _jarvisprobe._tcp（已声明进 NSBonjourServices）触发系统弹窗。
+    /// 等 listener ready / browser 有结果或 8 秒超时，状态原样进日志；
+    /// 无论结果如何都继续配对（广播失败还有自动重试兜底）。
+    private func requestLocalNetworkAuthorization() async {
+        log("pairing: 先触发本地网络授权探针 _jarvisprobe._tcp")
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            var resumed = false
+            let resumeOnce = { if !resumed { resumed = true; cont.resume() } }
+            do {
+                let params = NWParameters.tcp
+                params.includePeerToPeer = true
+                let listener = try NWListener(using: params)
+                listener.service = NWListener.Service(name: "JarvisProbe", type: "_jarvisprobe._tcp")
+                listener.newConnectionHandler = { $0.cancel() }
+                listener.stateUpdateHandler = { [weak self] state in
+                    Task { @MainActor in
+                        self?.log("pairing: 探针 listener 状态 \(state)")
+                        if case .ready = state {
+                            // 给授权弹窗留出落定时间再广播正式服务
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            resumeOnce()
+                        }
+                        if case .failed(let e) = state {
+                            self?.log("pairing: 探针 listener 失败 \(e)（本地网络多半未授权）")
+                            resumeOnce()
+                        }
+                    }
+                }
+                probeListener = listener
+                listener.start(queue: .main)
+                let browser = NWBrowser(for: .bonjour(type: "_jarvisprobe._tcp", domain: nil),
+                                        using: params)
+                browser.stateUpdateHandler = { [weak self] state in
+                    Task { @MainActor in
+                        self?.log("pairing: 探针 browser 状态 \(state)")
+                        if case .failed(let e) = state {
+                            self?.log("pairing: 探针 browser 失败 \(e)")
+                        }
+                    }
+                }
+                probeBrowser = browser
+                browser.start(queue: .main)
+            } catch {
+                log("pairing: 探针启动报错 \(error.localizedDescription)")
+                resumeOnce()
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                Task { @MainActor in resumeOnce() }
+            }
+        }
+        probeBrowser?.cancel(); probeBrowser = nil
+        probeListener?.cancel(); probeListener = nil
+        log("pairing: 授权探针结束，开始正式广播")
     }
 
     /// 配对文件落盘后加固：Complete 文件保护 + 排除备份。
@@ -313,6 +405,9 @@ final class PairingController: NSObject, ObservableObject {
     func stop() {
         jarvis_session_stop()
         jarvis_loopback_stop()
+        probeBrowser?.cancel(); probeBrowser = nil
+        probeListener?.cancel(); probeListener = nil
+        endBackgroundKeepAlive()
         netService?.stop()
         netService = nil
         if stage == .connected || stage == .connecting || stage == .advertising {
@@ -370,17 +465,26 @@ final class PairingController: NSObject, ObservableObject {
     }
 
     private func publishBonjour(name: String, port: Int32, txt: [String: Data]) {
+        lastAdvertise = (name, port, txt)
+        publishAttempt += 1
         netService?.stop()
-        let service = NetService(domain: "local.",
-                                 type: "_remotepairing-pairable-host._tcp.",
+        // 类型字符串与 Info.plist NSBonjourServices 声明逐字一致（不带尾点）。
+        // 1.1 发布用 "_remotepairing-pairable-host._tcp."、声明无尾点，
+        // 本地网络门控按声明放行，写法不一致会被 mDNSResponder 拒
+        // （didNotPublish -72000 / domain 10）。重试时换空 domain 再试。
+        let domain = publishAttempt >= 3 ? "" : "local."
+        let service = NetService(domain: domain,
+                                 type: "_remotepairing-pairable-host._tcp",
                                  name: name, port: port)
         service.delegate = self
         if !txt.isEmpty {
-            service.setTXTRecord(NetService.data(fromTXTRecord: txt))
+            let ok = service.setTXTRecord(NetService.data(fromTXTRecord: txt))
+            log("pairing: TXT 写入 \(ok ? "成功" : "失败")（\(txt.count) 项）")
         }
         service.schedule(in: .main, forMode: .common)
         service.publish()
         netService = service
+        log("pairing: 第 \(publishAttempt) 次发布 domain=\(domain.isEmpty ? "(默认)" : domain) type=_remotepairing-pairable-host._tcp")
     }
 
     private func postPINNotification(_ pin: String) {
@@ -415,7 +519,20 @@ extension PairingController: NetServiceDelegate {
                                 didNotPublish errorDict: [String: NSNumber]) {
         let raw = errorDict.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: " ")
         Task { @MainActor in
-            self.fail(stage: "pairing", raw: "Bonjour 广播失败：\(raw)（多半是本地网络权限没给）")
+            self.log("pairing: Bonjour 发布被拒 \(raw)")
+            // -72000/10 多为本地网络授权未落定/写法被门控拒：核心还在等
+            // 设备连入，不要一次失败就判死，隔几秒换写法自动重发。
+            if self.busy, self.publishAttempt < 5, let adv = self.lastAdvertise {
+                self.detail = "广播被系统拒了（\(raw)），正在自动重试…确认本地网络已打开、Wi-Fi 已连、VPN/Loopback 先关。"
+                let delay = Double(self.publishAttempt) * 3.0
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, self.busy else { return }
+                    self.publishBonjour(name: adv.name, port: adv.port, txt: adv.txt)
+                }
+            } else if self.busy {
+                self.fail(stage: "pairing",
+                          raw: "Bonjour 广播失败：\(raw)。已重试 \(self.publishAttempt) 次。请确认：本地网络已打开（打开后杀掉贾维斯重开）、Wi-Fi 已连、配对时先关 VPN/Loopback。")
+            }
         }
     }
 }
