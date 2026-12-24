@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""验证 JarvisRunner 打包结构：Runner.app 里必须嵌着 .xctest。
+
+用法: verify_runner_bundle.py <JarvisRunnerUITests-Runner.app 路径>
+查: PlugIns/*.xctest 存在、两边 Info.plist 可读、Bundle ID、可执行文件在。
+只验结构，不验签名——免费自签能不能把嵌套 .xctest 签对，要真机装了才知道。
+"""
+import plistlib
+import sys
+from pathlib import Path
+
+
+def read_plist(path: Path) -> dict:
+    try:
+        with path.open("rb") as f:
+            return plistlib.load(f)
+    except Exception as e:
+        print(f"FAIL Info.plist 读不了 {path}: {e}")
+        return {}
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("用法: verify_runner_bundle.py <Runner.app 路径>")
+        return 2
+    app = Path(sys.argv[1])
+    errors = []
+    if not app.is_dir() or app.suffix != ".app":
+        print(f"FAIL 不是 .app 目录: {app}")
+        return 1
+
+    app_plist_path = app / "Info.plist"
+    if not app_plist_path.exists():
+        errors.append("Runner.app 缺 Info.plist")
+        app_plist = {}
+    else:
+        app_plist = read_plist(app_plist_path)
+    print(f"Runner.app  Bundle ID: {app_plist.get('CFBundleIdentifier', '?')}")
+    print(f"Runner.app  可执行:    {app_plist.get('CFBundleExecutable', '?')}")
+    if app_plist.get("CFBundleIdentifier") != "com.xiaoxie.jarvis.uitests.xctrunner":
+        errors.append(f"Runner Bundle ID 不对: {app_plist.get('CFBundleIdentifier')}")
+    if app_plist.get("CFBundlePackageType") not in (None, "APPL"):
+        errors.append(f"Runner 包类型不对: {app_plist.get('CFBundlePackageType')}")
+    app_exe = app_plist.get("CFBundleExecutable", "")
+    if not app_exe or not (app / app_exe).exists():
+        errors.append(f"Runner 可执行文件不存在: {app_exe or '(空)'}")
+    if str(app_plist.get("CFBundleShortVersionString", "0.8")) != "0.8":
+        errors.append(f"Runner 版本不对: {app_plist.get('CFBundleShortVersionString')}")
+
+    plugins = app / "PlugIns"
+    xctests = sorted(plugins.glob("*.xctest")) if plugins.is_dir() else []
+    if not xctests:
+        errors.append("PlugIns/ 里没有 .xctest（签名工具漏签/漏打包就是这个样子）")
+    for xc in xctests:
+        plist_path = xc / "Info.plist"
+        if not plist_path.exists():
+            errors.append(f"{xc.name} 缺 Info.plist")
+            continue
+        plist = read_plist(plist_path)
+        exe = plist.get("CFBundleExecutable", "")
+        print(f"{xc.name}  Bundle ID: {plist.get('CFBundleIdentifier', '?')}")
+        print(f"{xc.name}  包类型:    {plist.get('CFBundlePackageType', '?')}")
+        print(f"{xc.name}  可执行:    {exe}")
+        if not exe or not (xc / exe).exists():
+            errors.append(f"{xc.name} 可执行文件不存在: {exe or '(空)'}")
+        if xc.name != "JarvisRunnerUITests.xctest":
+            errors.append(f".xctest 名字不对: {xc.name}")
+        if plist.get("CFBundleIdentifier") != "com.xiaoxie.jarvis.uitests":
+            errors.append(f".xctest Bundle ID 不对: {plist.get('CFBundleIdentifier')}")
+        if plist.get("CFBundlePackageType") != "BNDL":
+            errors.append(f".xctest 包类型不对: {plist.get('CFBundlePackageType')}")
+
+    if errors:
+        for e in errors:
+            print(f"FAIL {e}")
+        return 1
+    print("OK .xctest 嵌套结构完整（签名是否正确仍需真机验证）")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
