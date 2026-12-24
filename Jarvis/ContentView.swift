@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Security
+import Combine
 
 struct ChatLine: Identifiable {
     let id = UUID()
@@ -19,10 +20,23 @@ struct ContentView: View {
     @State private var priceKeyword = ""
     @State private var selectedSite: PriceSites = .jd
     @State private var greeted = false
-    @AppStorage("modelBaseURL") private var modelBaseURL = ""
-    @AppStorage("modelName") private var modelName = ""
+    @State private var awaitingProduct = false
+    @AppStorage("lastPriceKeyword") private var lastPriceKeyword = ""
+    @AppStorage("jarvisMemory") private var jarvisMemory = ""   // 记住的偏好，本地存
+    @AppStorage("lastTopic") private var lastTopic = ""
+    @State private var batteryWarned = false
+    @State private var remindedTitles: Set<String> = []
+    @AppStorage("modelChannelId") private var modelChannelId = ModelChannel.default.id
+    @AppStorage("modelBaseURL") private var modelBaseURL = ModelChannel.default.baseURL
+    @AppStorage("modelName") private var modelName = ModelChannel.default.model
     @AppStorage("voiceReply") private var voiceReply = true
+    @AppStorage("continuousMode") private var continuousMode = true
+    @State private var continuousActive = true   // 本次打开的连续听开关，说「退下」关
     @State private var modelKey = ""
+    @State private var lastHandledText = ""
+    @State private var lastHandledAt = Date.distantPast
+    @State private var resumeWork: DispatchWorkItem?
+    @Environment(\.scenePhase) private var scenePhase
 
     private let cyan = Color(red: 0.35, green: 0.85, blue: 1.0)
     private let deepBlue = Color(red: 0.02, green: 0.06, blue: 0.14)
@@ -50,13 +64,26 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            modelKey = KeychainStore.load() ?? ""
+            modelKey = KeychainStore.load(account: modelChannelId) ?? KeychainStore.load() ?? ""
+            speaker.onFinish = { scheduleResume(delay: 0.5) }
             if !greeted {
                 greeted = true
                 let hello = JarvisBrain.greeting()
                 lines.append(ChatLine(fromUser: false, text: hello))
-                if voiceReply { speaker.speak(hello) }
+                if voiceReply {
+                    speaker.speak(hello)   // 说完自动继续听（连续对话）
+                } else {
+                    scheduleResume(delay: 0.8)
+                }
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // 从京东等软件切回来，连续对话自动接着听
+            if phase == .active { scheduleResume(delay: 0.8) }
+        }
+        // 主动提醒（前台）：电量低、待办到点，播报一次不刷屏
+        .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
+            proactiveCheck()
         }
         .sheet(isPresented: $showSettings) { settingsSheet }
         .confirmationDialog("请您确认，先生", isPresented: Binding(
@@ -103,8 +130,16 @@ struct ContentView: View {
     private var orbSection: some View {
         Button {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            speaker.stop()
-            speech.toggle { text in handle(text) }
+            if speech.isListening {
+                // 点圆环停下 = 暂停连续对话，再点恢复
+                continuousActive = false
+                resumeWork?.cancel()
+                speech.toggle { _ in }
+            } else {
+                continuousActive = true
+                speaker.stop()
+                speech.toggle { text in handle(text) }
+            }
         } label: {
             HoloOrb(listening: speech.isListening, speaking: speaker.isSpeaking,
                     level: CGFloat(speech.level), cyan: cyan)
@@ -116,8 +151,9 @@ struct ContentView: View {
 
     private var statusLine: some View {
         Text(speech.isListening
-             ? (speech.transcript.isEmpty ? "正在聆听，先生…" : speech.transcript)
-             : (speaker.isSpeaking ? "贾维斯汇报中…" : "点圆环说话，或在下面打字"))
+             ? (speech.transcript.isEmpty ? "正在聆听，先生…说「退下」我停" : speech.transcript)
+             : (speaker.isSpeaking ? "贾维斯汇报中…"
+                : (continuousMode && continuousActive ? "连续对话中，马上接着听…" : "点圆环说话，或在下面打字")))
             .font(.subheadline)
             .foregroundStyle(cyan.opacity(0.9))
             .lineLimit(2)
@@ -236,14 +272,38 @@ struct ContentView: View {
             Form {
                 Section("语音回复") {
                     Toggle("管家朗读回复", isOn: $voiceReply)
+                    Toggle("连续对话（答完自动接着听，说「退下」停）", isOn: $continuousMode)
+                        .onChange(of: continuousMode) { _, on in
+                            continuousActive = on
+                            if on { scheduleResume(delay: 0.5) } else { resumeWork?.cancel() }
+                        }
                 }
-                Section("模型通道（可选，不填也能用本地指令）") {
+                Section("大模型通道（一键选，只填一次密钥）") {
+                    Picker("通道", selection: $modelChannelId) {
+                        ForEach(ModelChannel.presets) { ch in
+                            Text(ch.name).tag(ch.id)
+                        }
+                    }
+                    .onChange(of: modelChannelId) { _, id in
+                        if let ch = ModelChannel.presets.first(where: { $0.id == id }), id != "custom" {
+                            modelBaseURL = ch.baseURL
+                            modelName = ch.model
+                        }
+                        modelKey = KeychainStore.load(account: id) ?? ""
+                    }
+                    if let ch = ModelChannel.presets.first(where: { $0.id == modelChannelId }) {
+                        Text(ch.note).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    SecureField("密钥（只填这一次，存本机，不发聊天）", text: $modelKey)
+                        .onChange(of: modelKey) { _, v in KeychainStore.save(v, account: modelChannelId) }
                     TextField("接口地址", text: $modelBaseURL).autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                     TextField("模型名", text: $modelName).autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                    SecureField("密钥（只填在这里，不发聊天）", text: $modelKey)
-                        .onChange(of: modelKey) { _, v in KeychainStore.save(v) }
+                    Text(modelKey.isEmpty
+                         ? "还没填密钥：填上火山方舟的密钥，闲聊问答就全走 DeepSeek V3 免费额度。"
+                         : "已填密钥：闲聊、问答、听不懂的指令全走大模型。")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section {
                     Text("付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
@@ -262,41 +322,208 @@ struct ContentView: View {
         handle(text)
     }
 
-    private func reply(_ text: String) {
+
+    /// 回复去重：和上一条贾维斯回复一模一样就不刷屏、不重复播报。
+    private func reply(_ text: String, speakText: String? = nil) {
+        if let last = lines.last, !last.fromUser, last.text == text {
+            scheduleResume(delay: 0.5)
+            return
+        }
         withAnimation { lines.append(ChatLine(fromUser: false, text: text)) }
-        if voiceReply { speaker.speak(text) }
+        if voiceReply {
+            speaker.speak(speakText ?? text)   // 说完由 onFinish 自动接着听
+        } else {
+            scheduleResume(delay: 0.5)
+        }
+    }
+
+    /// 连续对话：答完自动继续听下一句。前台才行，后台偷听唤醒苹果不允许。
+    private func scheduleResume(delay: TimeInterval) {
+        resumeWork?.cancel()
+        guard continuousMode, continuousActive else { return }
+        let work = DispatchWorkItem {
+            guard continuousMode, continuousActive, pending == nil,
+                  !speech.isListening, !speaker.isSpeaking, scenePhase == .active else { return }
+            speech.toggle { text in handle(text) }
+        }
+        resumeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func isStopCommand(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: CharacterSet(charactersIn: "，。,.！! 　"))
+        return ["退下", "休息", "休息吧", "你休息", "你退下", "停下", "不用听了", "闭嘴", "没事了", "好了退下"]
+            .contains(t) || t.hasPrefix("退下") || t.hasSuffix("退下")
     }
 
     private func handle(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        if text.isEmpty { scheduleResume(delay: 0.4); return }
+        // 指令去重：同一句短时间内重复送达（识别/连点）只办一次
+        if text == lastHandledText, Date().timeIntervalSince(lastHandledAt) < 10 {
+            scheduleResume(delay: 0.5)
+            return
+        }
+        lastHandledText = text
+        lastHandledAt = Date()
         withAnimation { lines.append(ChatLine(fromUser: true, text: text)) }
-        let action = JarvisBrain.parse(text)
 
-        if case .replyOnly(let t) = action, t == "__UNKNOWN__" {
-            let client = ModelClient(baseURL: modelBaseURL, apiKey: modelKey, model: modelName)
-            if client.isConfigured {
-                reply("先生，稍等，我想一下。")
-                Task {
-                    do { reply(try await client.ask(text)) }
-                    catch { reply("先生，模型通道没通：\(error.localizedDescription)") }
-                }
-            } else {
-                reply(JarvisBrain.unknownReply)
-            }
+        if isStopCommand(text) {
+            continuousActive = false
+            resumeWork?.cancel()
+            awaitingProduct = false
+            reply("好的，先生，我退下了。点圆环随时叫我。")
             return
         }
 
-        if case .priceCompare(let kw) = action {
-            withAnimation(.spring(duration: 0.35)) { priceKeyword = kw }
-        }
-        reply(action.confirmText)
-        if action.needsConfirm {
-            pending = action
-        } else {
-            action.perform { fail in reply(fail) }
+        let action = JarvisBrain.parse(text, lastKeyword: lastPriceKeyword, awaitingProduct: awaitingProduct)
+        awaitingProduct = false
+
+        switch action {
+        case .replyOnly(let t) where t == "__UNKNOWN__":
+            askModel(text)
+        case .priceAsk:
+            awaitingProduct = true
+            reply(action.confirmText)
+        case .priceFollowUp:
+            reply(action.confirmText)
+        case .priceCompare(let kw):
+            lastPriceKeyword = kw
+            withAnimation(.spring(duration: 0.35)) { priceKeyword = kw; selectedSite = .jd }
+            reply("好的，先生。正在查「\(kw)」的价格…", speakText: "好的，先生，正在查\(kw)的价格。")
+            Task {
+                let (brief, _) = await SearchService.priceBriefing(keyword: kw)
+                reply(brief)
+                // 播报完再自动打开京东（按播报长度等），三家按钮保留切换
+                let wait = voiceReply ? min(max(Double(brief.count) / 4.5, 2.0), 12.0) : 0.6
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                    action.perform { fail in reply(fail) }
+                }
+            }
+        case .weather(let city):
+            reply(action.confirmText, speakText: "好的，先生，正在查天气。")
+            Task {
+                do { reply(try await WeatherService.report(city: city)) }
+                catch { reply(error.localizedDescription) }
+            }
+        case .news(let topic):
+            lastTopic = topic
+            reply(action.confirmText, speakText: "好的，先生，正在查。")
+            Task { await searchAndBrief(query: "\(topic) 新闻", topic: topic, fallback: nil) }
+        case .webSearch(let kw):
+            lastTopic = kw
+            reply(action.confirmText, speakText: "好的，先生，正在查。")
+            Task { await searchAndBrief(query: kw, topic: kw, fallback: action) }
+        case .statusReport:
+            Task { await fullStatusReport() }
+        case .remember(let body):
+            let items = jarvisMemory.split(separator: "\n").map(String.init)
+            if !items.contains(body) {
+                jarvisMemory = (items + [body]).suffix(30).joined(separator: "\n")
+            }
+            reply(action.confirmText)
+        case .recallMemory:
+            var s = jarvisMemory.isEmpty ? "先生，您还没让我记什么。说「记住……」我就存下来。" : "先生，我记着：\(jarvisMemory.replacingOccurrences(of: "\n", with: "；"))。"
+            if !lastPriceKeyword.isEmpty { s += "上次比价的是「\(lastPriceKeyword)」。" }
+            if !lastTopic.isEmpty { s += "上次聊的话题是「\(lastTopic)」。" }
+            reply(s)
+        default:
+            reply(action.confirmText)
+            if action.needsConfirm {
+                pending = action
+            } else {
+                action.perform { fail in reply(fail) }
+            }
         }
     }
+
+    /// 搜索/新闻：自己查、自己总结播报；查不到如实说，搜索类兜底打开网页。
+    private func searchAndBrief(query: String, topic: String, fallback: JarvisAction?) async {
+        let hits = await SearchService.search(query)
+        guard !hits.isEmpty else {
+            if let fallback {
+                reply("先生，「\(topic)」我没查到可靠结果，打开网页您看看。")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                    fallback.perform { fail in reply(fail) }
+                }
+            } else {
+                reply("先生，\(topic)我没查到，不敢瞎报。稍后再试试。")
+            }
+            return
+        }
+        // 接了大模型就让它总结，没接就本地拼标题摘要，都不编造
+        let client = ModelClient(baseURL: modelBaseURL, apiKey: modelKey, model: modelName)
+        if client.isConfigured {
+            let material = hits.prefix(5).map { "标题：\($0.title)\n摘要：\($0.snippet)" }.joined(separator: "\n---\n")
+            let prompt = "根据下面查到的公开结果，用管家口吻简短总结「\(topic)」给先生听，不超过150字，只用材料里的事实，不编造：\n\(material)"
+            if let summary = try? await client.ask(prompt) {
+                reply(summary)
+                return
+            }
+        }
+        reply(SearchService.briefing(topic: topic, hits: hits))
+    }
+
+    /// 状态监测汇报：时间、电量、天气、待办，一次说清。
+    private func fullStatusReport() async {
+        var s = JarvisBrain.statusReport()
+        if let weather = try? await WeatherService.report(city: "") {
+            s += weather.replacingOccurrences(of: "先生，", with: "")
+        }
+        let todos = await ReminderMaker.upcoming()
+        if todos.isEmpty {
+            s += "待办清空，先生可以安心摸鱼。"
+        } else {
+            s += "待办\(todos.count)件，最近的是「\(todos[0].0)」"
+            if let due = todos[0].1 {
+                let f = DateFormatter()
+                f.locale = Locale(identifier: "zh_CN")
+                f.dateFormat = "M月d日 HH:mm"
+                s += "，\(f.string(from: due))到期"
+            }
+            s += "。"
+        }
+        reply(s)
+    }
+
+    /// 主动提醒：电量低、待办到点（前台播报，各提醒一次）。
+    private func proactiveCheck() {
+        guard scenePhase == .active, !speech.isListening else { return }
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let level = UIDevice.current.batteryLevel
+        if level >= 0, level <= 0.2, !batteryWarned {
+            batteryWarned = true
+            reply("先生，电量只剩\(Int(level * 100))%了，建议插上充电，免得我中途下线。")
+            return
+        }
+        if level > 0.3 { batteryWarned = false }
+        Task {
+            let todos = await ReminderMaker.upcoming()
+            let soon = todos.filter { item in
+                guard let due = item.1 else { return false }
+                return due.timeIntervalSinceNow <= 600 && !remindedTitles.contains(item.0)
+            }
+            if let first = soon.first {
+                remindedTitles.insert(first.0)
+                reply("先生，提醒一下：「\(first.0)」到点了。")
+            }
+        }
+    }
+
+    /// 闲聊/问答/听不懂：全走大模型（默认火山方舟 DeepSeek V3 免费额度），带上下文。
+    private func askModel(_ text: String) {
+        let client = ModelClient(baseURL: modelBaseURL, apiKey: modelKey, model: modelName)
+        guard client.isConfigured else {
+            reply("先生，这句要大模型来答。去右上角设置，通道已选好火山方舟 DeepSeek V3，只填一次密钥就行，填完所有问答都走它。")
+            return
+        }
+        let history = lines.dropLast().suffix(6).map { ($0.fromUser, $0.text) }
+        Task {
+            do { reply(try await client.ask(text, history: Array(history), memory: jarvisMemory)) }
+            catch { reply(error.localizedDescription) }
+        }
+    }
+
 }
 
 /// 蓝光全息圆环：多层旋转刻度环 + 呼吸光晕，听话时随音量涨缩，汇报时脉动。
@@ -352,9 +579,9 @@ struct HoloOrb: View {
 /// 密钥存钥匙串，不落明文文件
 enum KeychainStore {
     private static let service = "com.xiaoxie.jarvis"
-    private static let account = "modelKey"
+    private static let defaultAccount = "modelKey"
 
-    static func save(_ value: String) {
+    static func save(_ value: String, account: String = defaultAccount) {
         let data = Data(value.utf8)
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
@@ -366,7 +593,7 @@ enum KeychainStore {
         SecItemAdd(add as CFDictionary, nil)
     }
 
-    static func load() -> String? {
+    static func load(account: String = defaultAccount) -> String? {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
                                     kSecAttrAccount as String: account,

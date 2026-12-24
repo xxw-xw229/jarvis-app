@@ -71,7 +71,7 @@ final class SpeechRecognizer: ObservableObject {
             engine.prepare()
             try engine.start()
             isListening = true
-            armSilenceTimer(seconds: 6)
+            armSilenceTimer(seconds: 8)
 
             task = recognizer?.recognitionTask(with: req) { [weak self] result, error in
                 Task { @MainActor in
@@ -113,7 +113,8 @@ final class SpeechRecognizer: ObservableObject {
         isListening = false
         level = 0
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        if deliver, !delivered, !text.isEmpty {
+        if deliver, !delivered {
+            // 没听清也交出去（空串），连续对话靠它重新开始听，不卡死
             delivered = true
             onFinal?(text)
         }

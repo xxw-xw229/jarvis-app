@@ -5,12 +5,20 @@ import AVFoundation
 @MainActor
 final class Speaker: ObservableObject {
     @Published var isSpeaking = false
+    /// 播报说完/被停时回调，连续对话靠它自动继续听下一句。
+    var onFinish: (() -> Void)?
     private let synth = AVSpeechSynthesizer()
     private let delegateBox = SpeakerDelegate()
+    private var lastSpoken = ""
+    private var lastSpokenAt = Date.distantPast
 
     init() {
         delegateBox.onChange = { [weak self] speaking in
-            Task { @MainActor in self?.isSpeaking = speaking }
+            Task { @MainActor in
+                guard let self else { return }
+                self.isSpeaking = speaking
+                if !speaking { self.onFinish?() }
+            }
         }
         synth.delegate = delegateBox
     }
@@ -18,6 +26,13 @@ final class Speaker: ObservableObject {
     func speak(_ text: String) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
+        // 播报去重：同一句短时间内不重复念，防刷屏
+        if clean == lastSpoken, Date().timeIntervalSince(lastSpokenAt) < 8 {
+            onFinish?()
+            return
+        }
+        lastSpoken = clean
+        lastSpokenAt = Date()
         stop()
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])

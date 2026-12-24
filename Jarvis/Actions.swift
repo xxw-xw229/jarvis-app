@@ -10,9 +10,15 @@ enum JarvisAction {
     case sms(number: String, body: String)
     case runShortcut(name: String, input: String)
     case priceCompare(keyword: String)
+    case priceAsk                       // 没听清比什么，先问一句
+    case priceFollowUp(keyword: String) // 追问进度，报上次商品，不当新比价
     case webSearch(keyword: String)
     case navigate(place: String)
     case weather(city: String)
+    case news(topic: String)
+    case statusReport
+    case remember(text: String)
+    case recallMemory
     case reminder(title: String)
     case note(text: String)
     case translate(text: String)
@@ -24,10 +30,19 @@ enum JarvisAction {
         case .call(let n): return "先生，准备拨打 \(n)，请您确认。"
         case .sms(let n, let b): return "先生，短信已备好，发给 \(n)：\(b)。请您确认发送。"
         case .runShortcut(let name, _): return "好的，先生。正在运行快捷指令「\(name)」。"
-        case .priceCompare(let k): return "好的，先生。正在为您比价「\(k)」，京东、淘宝、拼多多三家都在下面，点哪家看哪家。只比价，下单付款由您本人确认。"
-        case .webSearch(let k): return "好的，先生。正在为您搜索「\(k)」。"
+        case .priceCompare(let k): return "好的，先生。正在为您查「\(k)」的价格，查完自动打开京东，淘宝、拼多多在下面可切换。只比价，下单付款由您本人确认。"
+        case .priceAsk: return "先生，比什么？把商品名说给我，比如耳机。"
+        case .priceFollowUp(let k):
+            return k.isEmpty
+                ? "先生，还没开始比。您说比什么，我马上查。"
+                : "先生，正在为您比「\(k)」，京东已打开，淘宝、拼多多在下面点哪家看哪家。"
+        case .webSearch(let k): return "好的，先生。正在为您查「\(k)」。"
         case .navigate(let p): return "好的，先生。正在为您导航去\(p)。"
-        case .weather(let c): return c.isEmpty ? "好的，先生。正在为您看天气。" : "好的，先生。正在为您看\(c)的天气。"
+        case .weather(let c): return c.isEmpty ? "好的，先生。正在为您查天气。" : "好的，先生。正在为您查\(c)的天气。"
+        case .news(let t): return "好的，先生。正在为您查\(t)。"
+        case .statusReport: return "先生，正在汇总状态…"
+        case .remember(let t): return "记下了，先生：\(t)。以后我会照这个来。"
+        case .recallMemory: return "先生，我记着的都在下面。"
         case .reminder(let t): return "好的，先生。已为您记下提醒：\(t)。"
         case .note(let t): return t.isEmpty ? "好的，先生。正在打开备忘录。" : "好的，先生。备忘内容「\(t)」已复制，正在打开备忘录，粘贴即可保存。"
         case .translate(let t): return "好的，先生。正在为您翻译「\(t)」。"
@@ -64,7 +79,10 @@ enum JarvisAction {
                             URLQueryItem(name: "input", value: "text"),
                             URLQueryItem(name: "text", value: input)]
             open(c.url, fail: "先生，快捷指令「\(name)」没跑起来，看看名字对不对。")
-        case .priceCompare:
+        case .priceCompare(let k):
+            // 自动打开京东搜索，不用先生再点按钮；三家按钮保留切换
+            PriceSites.jd.openSearch(k)
+        case .priceAsk, .priceFollowUp:
             break
         case .webSearch(let k):
             let q = k.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
@@ -77,13 +95,9 @@ enum JarvisAction {
             } else {
                 open(URL(string: "https://maps.apple.com/?daddr=\(q)"), fail: "先生，导航没打开。")
             }
-        case .weather(let c):
-            if c.isEmpty, let w = URL(string: "weather://"), UIApplication.shared.canOpenURL(w) {
-                open(w, fail: "先生，天气没打开。")
-            } else {
-                let q = (c.isEmpty ? "天气" : "\(c)天气").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-                open(URL(string: "https://www.baidu.com/s?wd=\(q)"), fail: "先生，天气没打开。")
-            }
+        case .weather, .news, .statusReport, .remember, .recallMemory:
+            // 自己联网查、自己播报（ContentView 异步处理），不打开天气/新闻 App
+            break
         case .reminder(let title):
             ReminderMaker.create(title: title) { ok in
                 if !ok { onFail("先生，提醒没记上。去设置里允许贾维斯用提醒事项，再试一次。") }
@@ -101,6 +115,24 @@ enum JarvisAction {
 }
 
 enum ReminderMaker {
+    /// 未完成待办（标题, 到期时间），状态汇报和主动提醒用。没授权返回空。
+    static func upcoming() async -> [(String, Date?)] {
+        let store = EKEventStore()
+        let granted = await withCheckedContinuation { cont in
+            store.requestFullAccessToReminders { ok, _ in cont.resume(returning: ok) }
+        }
+        guard granted else { return [] }
+        let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
+        return await withCheckedContinuation { cont in
+            store.fetchReminders(matching: predicate) { reminders in
+                let items = (reminders ?? []).map { r in
+                    (r.title ?? "待办", r.dueDateComponents.flatMap { Calendar.current.date(from: $0) })
+                }.sorted { ($0.1 ?? .distantFuture) < ($1.1 ?? .distantFuture) }
+                cont.resume(returning: items)
+            }
+        }
+    }
+
     static func create(title: String, done: @escaping @MainActor (Bool) -> Void) {
         let store = EKEventStore()
         store.requestFullAccessToReminders { granted, _ in
