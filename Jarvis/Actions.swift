@@ -19,7 +19,7 @@ enum JarvisAction {
     case statusReport
     case remember(text: String)
     case recallMemory
-    case reminder(title: String)
+    case reminder(title: String, due: Date?)
     case note(text: String)
     case translate(text: String)
     case replyOnly(String)
@@ -43,7 +43,11 @@ enum JarvisAction {
         case .statusReport: return "先生，正在汇总状态…"
         case .remember(let t): return "记下了，先生：\(t)。以后我会照这个来。"
         case .recallMemory: return "先生，我记着的都在下面。"
-        case .reminder(let t): return "好的，先生。已为您记下提醒：\(t)。"
+        case .reminder(let t, let due):
+            if let due {
+                return "好的，先生。已为您记下提醒：\(t)，\(ReminderMaker.describe(due))提醒您。"
+            }
+            return "好的，先生。已为您记下提醒：\(t)。"
         case .note(let t): return t.isEmpty ? "好的，先生。正在打开备忘录。" : "好的，先生。备忘内容「\(t)」已复制，正在打开备忘录，粘贴即可保存。"
         case .translate(let t): return "好的，先生。正在为您翻译「\(t)」。"
         case .replyOnly(let t): return t
@@ -98,8 +102,8 @@ enum JarvisAction {
         case .weather, .news, .statusReport, .remember, .recallMemory:
             // 自己联网查、自己播报（ContentView 异步处理），不打开天气/新闻 App
             break
-        case .reminder(let title):
-            ReminderMaker.create(title: title) { ok in
+        case .reminder(let title, let due):
+            ReminderMaker.create(title: title, due: due) { ok in
                 if !ok { onFail("先生，提醒没记上。去设置里允许贾维斯用提醒事项，再试一次。") }
             }
         case .note(let t):
@@ -115,13 +119,50 @@ enum JarvisAction {
 }
 
 enum ReminderMaker {
-    /// 未完成待办（标题, 到期时间），状态汇报和主动提醒用。没授权返回空。
-    static func upcoming() async -> [(String, Date?)] {
-        let store = EKEventStore()
-        let granted = await withCheckedContinuation { cont in
-            store.requestFullAccessToReminders { ok, _ in cont.resume(returning: ok) }
+    /// 到期时间说法：「明天9:00」「后天20:30」「12月28日9:00」，确认文案用。
+    static func describe(_ due: Date) -> String {
+        let cal = Calendar.current
+        let days = cal.dateComponents([.day],
+                                      from: cal.startOfDay(for: Date()),
+                                      to: cal.startOfDay(for: due)).day ?? 0
+        let dayText: String
+        switch days {
+        case 0: dayText = "今天"
+        case 1: dayText = "明天"
+        case 2: dayText = "后天"
+        case 3: dayText = "大后天"
+        default:
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "zh_CN")
+            f.dateFormat = "M月d日"
+            dayText = f.string(from: due)
         }
-        guard granted else { return [] }
+        let hour = cal.component(.hour, from: due)
+        let minute = cal.component(.minute, from: due)
+        return "\(dayText)\(hour):\(String(format: "%02d", minute))"
+    }
+
+    /// 权限只首次请求：已授权直接过，已拒绝/受限不重复弹框，只有 notDetermined 才请求。
+    /// allowRequest=false 时未授权直接返回 false，绝不弹框（后台/状态汇报用）。
+    private static func ensureAccess(store: EKEventStore, allowRequest: Bool) async -> Bool {
+        switch EKEventStore.authorizationStatus(for: .reminder) {
+        case .fullAccess, .authorized:
+            return true
+        case .notDetermined:
+            guard allowRequest else { return false }
+            return await withCheckedContinuation { cont in
+                store.requestFullAccessToReminders { ok, _ in cont.resume(returning: ok) }
+            }
+        default:
+            return false
+        }
+    }
+
+    /// 未完成待办（标题, 到期时间），状态汇报和主动提醒用。没授权返回空。
+    /// allowRequest=false 时不弹权限框；true 时也只在首次（notDetermined）请求。
+    static func upcoming(allowRequest: Bool) async -> [(String, Date?)] {
+        let store = EKEventStore()
+        guard await ensureAccess(store: store, allowRequest: allowRequest) else { return [] }
         let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
         return await withCheckedContinuation { cont in
             store.fetchReminders(matching: predicate) { reminders in
@@ -133,16 +174,21 @@ enum ReminderMaker {
         }
     }
 
-    static func create(title: String, done: @escaping @MainActor (Bool) -> Void) {
+    /// 建提醒：due 非空时写入到期时间并加闹铃，到点真提醒。权限同理只在首次请求。
+    static func create(title: String, due: Date?, done: @escaping @MainActor (Bool) -> Void) {
         let store = EKEventStore()
-        store.requestFullAccessToReminders { granted, _ in
-            Task { @MainActor in
-                guard granted, let cal = store.defaultCalendarForNewReminders() else { done(false); return }
-                let r = EKReminder(eventStore: store)
-                r.title = title
-                r.calendar = cal
-                do { try store.save(r, commit: true); done(true) } catch { done(false) }
+        Task { @MainActor in
+            guard await ensureAccess(store: store, allowRequest: true),
+                  let cal = store.defaultCalendarForNewReminders() else { done(false); return }
+            let r = EKReminder(eventStore: store)
+            r.title = title
+            r.calendar = cal
+            if let due {
+                r.dueDateComponents = Calendar.current.dateComponents(
+                    [.year, .month, .day, .hour, .minute], from: due)
+                r.addAlarm(EKAlarm(absoluteDate: due))
             }
+            do { try store.save(r, commit: true); done(true) } catch { done(false) }
         }
     }
 }
@@ -213,9 +259,33 @@ enum KnownApps {
         (["TikTok", "tiktok"], "TikTok", "snssdk1180://"),
     ]
 
+    /// 包含匹配+长名优先：「打开微信」「启动QQ音乐」用。
     static func match(_ text: String) -> JarvisAction? {
         let sorted = table.sorted { ($0.names.map(\.count).max() ?? 0) > ($1.names.map(\.count).max() ?? 0) }
         for entry in sorted where entry.names.contains(where: { text.contains($0) }) {
+            if let url = URL(string: entry.url) {
+                return .openApp(name: entry.display, url: url)
+            }
+        }
+        return nil
+    }
+
+    /// 整句精确匹配：不带「打开/启动」时用。整句就是软件名（可带吧/啊/一下等语气尾巴）才开，
+    /// 「微信上有人骂我」这种句子里提到软件名不算。
+    static func matchExact(_ text: String) -> JarvisAction? {
+        var core = text.trimmingCharacters(in: CharacterSet(charactersIn: "，。,.！!？? 　"))
+        let tails = ["一下吧", "一下", "吧", "啊", "呀", "呢", "嘛", "啦", "哦"]
+        var stripped = true
+        while stripped {
+            stripped = false
+            for tail in tails where core.hasSuffix(tail) && core.count > tail.count {
+                core = String(core.dropLast(tail.count))
+                stripped = true
+                break
+            }
+        }
+        let lowered = core.lowercased()
+        for entry in table where entry.names.contains(where: { $0.lowercased() == lowered }) {
             if let url = URL(string: entry.url) {
                 return .openApp(name: entry.display, url: url)
             }

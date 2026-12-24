@@ -247,50 +247,98 @@ enum SearchService {
         return s
     }
 
-    /// 比价：从公开摘要里抽真实出现的价格。抽不到返回 nil，绝不编。
+    /// 比价：从公开摘要里抽真实出现的价格。抽不到就如实说，绝不编。
+    /// 防误报：价格归属只认链接域名（正文提到京东/淘宝/拼多多不算归属，一律「网上参考」）；
+    /// 立减/满减/运费这类假价过滤；每家多个价取中位数当约价，不取最低防配件低价污染；
+    /// 只有 ≥2 家归属确定才说哪家便宜。
     /// 返回 (播报句, 是否查到价)
     static func priceBriefing(keyword: String) async -> (String, Bool) {
         let hits = await search("\(keyword) 价格 京东 淘宝 拼多多", limit: 10)
-        var found: [(site: String, price: Double, title: String)] = []
+        var prices: [String: [Double]] = [:]
         let pricePattern = "[¥￥]\\s?([0-9]{1,6}(?:\\.[0-9]{1,2})?)|([0-9]{1,6}(?:\\.[0-9]{1,2})?)\\s?元"
         let regex = try? NSRegularExpression(pattern: pricePattern)
+        // 价格上下文带这些词的不是商品价（优惠金额、运费、引流价）
+        let fakeMarkers = ["立减", "满减", "直降", "降价", "返现", "运费", "邮费",
+                           "1元购", "一元购", "省", "优惠券", "红包"]
         for hit in hits {
+            let site = siteByDomain(hit.link)
             let text = hit.title + " " + hit.snippet
-            let site: String
-            if text.contains("京东") || hit.link.contains("jd.com") { site = "京东" }
-            else if text.contains("淘宝") || text.contains("天猫") || hit.link.contains("taobao") || hit.link.contains("tmall") { site = "淘宝" }
-            else if text.contains("拼多多") || hit.link.contains("pinduoduo") || hit.link.contains("yangkeduo") { site = "拼多多" }
-            else { site = "网上" }
             guard let regex else { continue }
             let ns = text as NSString
             for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                // 前后约 14 字上下文，查假价标记
+                let ctxStart = max(0, m.range.location - 14)
+                let ctxEnd = min(ns.length, m.range.location + m.range.length + 14)
+                let context = ns.substring(with: NSRange(location: ctxStart, length: ctxEnd - ctxStart))
+                if fakeMarkers.contains(where: { context.contains($0) }) { continue }
                 for g in 1...2 where m.range(at: g).location != NSNotFound {
-                    if let v = Double(ns.substring(with: m.range(at: g))), v >= 1, v <= 200_000 {
-                        found.append((site, v, hit.title))
+                    if let v = Double(ns.substring(with: m.range(at: g))), v >= 3, v <= 200_000 {
+                        prices[site, default: []].append(v)
                     }
                 }
             }
         }
-        // 每家只留最低的那个公开价
-        var best: [String: Double] = [:]
-        for f in found { best[f.site] = min(best[f.site] ?? .infinity, f.price) }
-        let named = ["京东", "淘宝", "拼多多"].filter { best[$0] != nil }
-        if named.isEmpty {
-            if let any = best["网上"] {
-                return ("先生，「\(keyword)」公开页面里查到的参考价约\(fmtPrice(any))元，没分清是哪家。正在打开京东，您再核对三家。只比价，付款您本人确认。", true)
-            }
-            return ("先生，「\(keyword)」的可靠价格我没查到，不敢瞎报。正在打开京东搜索，淘宝、拼多多在下面可切换。只比价，付款您本人确认。", false)
+        // 每家约价 = 中位数
+        var approx: [String: Double] = [:]
+        for (site, list) in prices where !list.isEmpty {
+            approx[site] = median(list)
         }
-        let parts = named.map { "\($0)约\(fmtPrice(best[$0]!))元" }
-        let cheapest = named.min { best[$0]! < best[$1]! }!
-        var s = "先生，「\(keyword)」公开价：\(parts.joined(separator: "，"))。"
-        if named.count > 1 {
-            let others = named.filter { $0 != cheapest }.map { best[$0]! }
-            let diff = (others.min() ?? best[cheapest]!) - best[cheapest]!
+        let named = ["京东", "淘宝", "拼多多"].filter { approx[$0] != nil }
+        let reference = approx["网上参考"]
+        let tail = "只比价，付款您本人确认。"
+
+        if named.count >= 2 {
+            let parts = named.map { "\($0)约\(fmtPrice(approx[$0]!))元" }
+            let cheapest = named.min { approx[$0]! < approx[$1]! }!
+            let others = named.filter { $0 != cheapest }.map { approx[$0]! }
+            let diff = (others.min() ?? approx[cheapest]!) - approx[cheapest]!
+            var s = "先生，「\(keyword)」公开价：\(parts.joined(separator: "，"))。"
             s += diff >= 1 ? "目前\(cheapest)最便宜，低约\(fmtPrice(diff))元。" : "几家价格差不多。"
+            if let reference {
+                s += "另有网上参考价约\(fmtPrice(reference))元，归属没分清，没算进三家比价。"
+            }
+            s += "价格以页面为准，正在打开京东核对。\(tail)"
+            return (s, true)
         }
-        s += "价格以页面为准，正在打开京东核对。只比价，付款您本人确认。"
-        return (s, true)
+        if named.count == 1 {
+            let site = named[0]
+            var s = "先生，「\(keyword)」能分清归属的只有\(site)，约\(fmtPrice(approx[site]!))元。"
+            if let reference {
+                s += "另有网上参考价约\(fmtPrice(reference))元，归属没分清。"
+            }
+            s += "哪家便宜还下不了结论，正在打开京东核对三家。\(tail)"
+            return (s, true)
+        }
+        // 0 家归属确定：只报参考价区间（或单个参考价），不归属、不下便宜结论
+        if let list = prices["网上参考"], !list.isEmpty {
+            let lo = list.min()!
+            let hi = list.max()!
+            let rangeText = (list.count > 1 && hi > lo)
+                ? "约\(fmtPrice(lo))到\(fmtPrice(hi))元"
+                : "约\(fmtPrice(median(list)))元"
+            return ("先生，「\(keyword)」网上参考价\(rangeText)，归属没分清，不敢说是哪家的。正在打开京东核对三家。\(tail)", true)
+        }
+        return ("先生，「\(keyword)」的可靠价格我没查到，不敢瞎报。正在打开京东搜索，淘宝、拼多多在下面可切换。\(tail)", false)
+    }
+
+    /// 价格归属只认链接域名：jd.com→京东，taobao.com/tmall.com→淘宝，
+    /// pinduoduo.com/yangkeduo.com→拼多多；其余一律网上参考（正文提谁都不算）。
+    private static func siteByDomain(_ link: String) -> String {
+        let host = URL(string: link)?.host?.lowercased() ?? ""
+        func isDomain(_ domain: String) -> Bool {
+            host == domain || host.hasSuffix("." + domain)
+        }
+        if isDomain("jd.com") { return "京东" }
+        if isDomain("taobao.com") || isDomain("tmall.com") { return "淘宝" }
+        if isDomain("pinduoduo.com") || isDomain("yangkeduo.com") { return "拼多多" }
+        return "网上参考"
+    }
+
+    private static func median(_ list: [Double]) -> Double {
+        let sorted = list.sorted()
+        let mid = sorted.count / 2
+        if sorted.count % 2 == 1 { return sorted[mid] }
+        return (sorted[mid - 1] + sorted[mid]) / 2
     }
 
     private static func fmtPrice(_ v: Double) -> String {

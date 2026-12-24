@@ -31,7 +31,9 @@ struct JarvisBrain {
     static func parse(_ raw: String, lastKeyword: String = "", awaitingProduct: Bool = false) -> JarvisAction {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if text.contains("状态") || text.contains("汇报") || text.contains("系统") {
+        // 状态汇报：只认明确说法，裸「系统/状态/汇报」不触发（「系统更新了怎么办」交大模型）
+        if ["状态汇报", "汇报状态", "系统状态", "汇报一下", "状态报告", "报告状态", "现在状态", "当前状态"]
+            .contains(where: { text.contains($0) }) {
             return .statusReport
         }
         // 学习记忆：记住偏好，本地存
@@ -48,7 +50,8 @@ struct JarvisBrain {
             f.dateFormat = "M月d日 EEEE，现在 HH:mm"
             return .replyOnly("先生，今天是\(f.string(from: Date()))。")
         }
-        if text.contains("你好") || text.contains("贾维斯") && text.count <= 6 {
+        // 问候：只在短句问候时本地回；「你好，我想问个事…」这类长句交大模型
+        if (text.contains("你好") || text.contains("您好") || text.contains("贾维斯")) && isShortGreeting(text) {
             return .replyOnly(greeting())
         }
         // 比价追问：「你帮我比价了没有啊」是催进度，不是新商品，绝不当关键词
@@ -60,15 +63,16 @@ struct JarvisBrain {
             if text.contains("算了") || text.contains("不用") || text.contains("取消") {
                 return .replyOnly("好的，先生，那先不比了。")
             }
-            let otherIntent = ["打开", "天气", "导航", "提醒", "状态", "汇报", "打电话", "短信", "翻译", "搜索", "搜一下"]
+            let otherIntent = ["打开", "天气", "导航", "提醒", "状态", "汇报", "系统", "你好", "怎么办", "划算", "值得", "为什么", "打电话", "短信", "翻译", "搜索", "搜一下"]
             if !otherIntent.contains(where: { text.contains($0) }) {
                 if let kw = extractProduct(text) { return .priceCompare(keyword: kw) }
                 return .priceAsk
             }
         }
-        // 天气
-        if text.contains("天气") {
-            var city = clean(text, removing: ["帮我", "看看", "查一下", "查", "今天", "明天", "的天气", "天气", "怎么样"])
+        // 天气：明确查天气才本地；「天气这么好出去玩吧」这类闲聊交大模型
+        if text.contains("天气") && isWeatherQuery(text) {
+            var city = clean(text, removing: ["帮我", "看看", "看一下", "查一下", "查查", "查", "今天", "明天", "后天",
+                                              "预报", "多少度", "会下雨吗", "下雨吗", "的天气", "天气", "怎么样"])
             if city == "外面" || city == "现在" { city = "" }
             return .weather(city: city)
         }
@@ -77,10 +81,11 @@ struct JarvisBrain {
             let place = clean(text, removing: ["帮我", key, "导航"])
             if !place.isEmpty { return .navigate(place: place) }
         }
-        // 提醒
+        // 提醒：顺带解析今天/明天/后天 + 上午下午晚上 + X点Y分，时间词从标题里剥掉
         if text.contains("提醒我") || text.hasPrefix("提醒") {
-            let title = clean(text, removing: ["帮我", "提醒我", "提醒", "记一下"])
-            if !title.isEmpty { return .reminder(title: title) }
+            let raw = clean(text, removing: ["帮我", "提醒我一下", "提醒一下", "提醒我", "提醒", "记一下"])
+            let (title, due) = parseReminderTime(raw)
+            if !title.isEmpty { return .reminder(title: title, due: due) }
             return .replyOnly("先生，提醒您什么？说给我听。")
         }
         // 备忘
@@ -94,11 +99,26 @@ struct JarvisBrain {
             if !body.isEmpty { return .translate(text: body) }
             return .openApp(name: "翻译", url: URL(string: "translate://")!)
         }
-        // 比价 / 买东西：只搜只比。先提取商品名，提取不到复用上次的，再没有就问。
-        if text.contains("比价") || text.contains("比一下价") || text.contains("多少钱") || text.contains("买") {
+        // 比价：含比价/多少钱/哪个便宜才明确比价；裸「买」只在「买+明确商品、短句、无疑问词」时比价。
+        // 「我想买房怎么办」「买这个划算吗」是问意见，交大模型，不比价。
+        let explicitPrice = ["比价", "比一下价", "比比价", "多少钱", "哪个便宜"]
+            .contains(where: { text.contains($0) })
+        if explicitPrice {
             if let kw = extractProduct(text) { return .priceCompare(keyword: kw) }
             if !lastKeyword.isEmpty { return .priceCompare(keyword: lastKeyword) }
             return .priceAsk
+        }
+        if text.contains("买") {
+            let askingAdvice = ["怎么", "为什么", "能不能", "值得", "划算吗", "好不好", "怎么办",
+                                "该不该", "要不要", "好吗", "买了", "买过", "买的"]
+                .contains(where: { text.contains($0) })
+            if !askingAdvice && text.count <= 14 {
+                if let kw = extractProduct(text), kw != "东西" {
+                    return .priceCompare(keyword: kw)
+                }
+                if text.count <= 6 { return .priceAsk }
+            }
+            // 其余带「买」的句子落到下面，最终交大模型
         }
         // 打电话
         if text.contains("打电话") || text.contains("拨打") {
@@ -120,14 +140,14 @@ struct JarvisBrain {
             let name = clean(text, removing: ["运行", "快捷指令", "打开"])
             if !name.isEmpty { return .runShortcut(name: name, input: "") }
         }
-        // 打开软件（也认不带「打开」的：说「微信」就开）
-        if text.contains("打开") || text.contains("开一下") || text.contains("启动") || text.count <= 8 {
+        // 打开软件：带「打开/启动」时包含匹配+长名优先；
+        // 不带时只认整句就是软件名（可带语气尾巴），「微信上有人骂我」不许开微信，交大模型。
+        if text.contains("打开") || text.contains("开一下") || text.contains("启动") {
             if let action = KnownApps.match(text) { return action }
-            if text.contains("打开") || text.contains("开一下") || text.contains("启动") {
-                let name = clean(text, removing: ["帮我", "打开", "开一下", "启动"])
-                return .replyOnly("先生，「\(name)」我还不会开。微信、淘宝、京东、抖音、美团、B站这些我都可以。")
-            }
+            let name = clean(text, removing: ["帮我", "打开", "开一下", "启动"])
+            return .replyOnly("先生，「\(name)」我还不会开。微信、淘宝、京东、抖音、美团、B站这些我都可以。")
         }
+        if let action = KnownApps.matchExact(text) { return action }
         // 新闻：自己查自己总结播报，不只打开网页
         if text.contains("新闻") || text.contains("热点") || text.contains("头条") {
             var topic = clean(text, removing: ["帮我", "看看", "看", "查一下", "查", "今天", "最新", "的新闻", "新闻", "热点", "头条", "有什么"])
@@ -156,7 +176,7 @@ struct JarvisBrain {
     /// 例：「行你去帮我比价去吧」→ nil（复用上次/发问）；「帮我比价蓝牙耳机」→「蓝牙耳机」。
     static func extractProduct(_ text: String) -> String? {
         // 还带着疑问/否定，多半不是商品名
-        if ["没有", "怎么", "为什么", "是不是", "能不能", "可以吗", "了吗"].contains(where: { text.contains($0) }) {
+        if ["没有", "怎么", "为什么", "是不是", "能不能", "可以吗", "了吗", "划算", "值得", "怎么办", "好不好"].contains(where: { text.contains($0) }) {
             return nil
         }
         var kw = clean(text, removing: [
@@ -176,6 +196,132 @@ struct JarvisBrain {
         guard !kw.isEmpty, kw.count <= 20 else { return nil }
         if ["帮", "去", "想", "要", "给", "让", "说"].contains(where: { kw.contains($0) }) { return nil }
         return kw
+    }
+
+    /// 短句问候：≤8 字；或以你好/贾维斯开头且不带其他意图。长句带事的一律交大模型。
+    private static func isShortGreeting(_ text: String) -> Bool {
+        // 带明确事由的（问事、想买、打开…）哪怕短也不算纯问候，交大模型
+        let strongIntent = ["问", "想", "帮", "打开", "买", "提醒", "导航", "怎么", "什么", "查", "搜"]
+        if strongIntent.contains(where: { text.contains($0) }) { return false }
+        if text.count <= 8 { return true }
+        guard text.hasPrefix("你好") || text.hasPrefix("您好") || text.hasPrefix("贾维斯") else { return false }
+        let otherIntent = ["问", "帮", "打开", "启动", "天气", "买", "比价", "提醒", "导航", "查", "搜",
+                           "怎么", "为什么", "什么", "能不能", "可以", "想", "要", "打电话", "短信",
+                           "翻译", "新闻", "多少钱", "吗", "？", "?"]
+        return !otherIntent.contains(where: { text.contains($0) })
+    }
+
+    /// 明确查天气：带查/怎么样/预报/多少度/下雨/今天明天等，或整句就是「(城市)天气」。
+    private static func isWeatherQuery(_ text: String) -> Bool {
+        let markers = ["查", "怎么样", "预报", "多少度", "下雨", "下雪", "今天", "明天", "后天",
+                       "现在", "外面", "冷不冷", "热不热", "气温", "温度", "带伞"]
+        if markers.contains(where: { text.contains($0) }) { return true }
+        let stripped = text.trimmingCharacters(in: CharacterSet(charactersIn: "，。,.！!？? 　"))
+        return stripped.hasSuffix("天气") && stripped.count <= 6
+    }
+
+    /// 提醒时间解析：今天/明天/后天/大后天、上午/下午/晚上/中午、X点Y分/半（阿拉伯+中文数字）。
+    /// 时间词从标题剥掉；今天时间已过顺延明天；只说明天（及后天/大后天）没说几点默认 9:00；
+    /// 没任何时间词 due=nil，保持旧行为。
+    private static func parseReminderTime(_ raw: String) -> (title: String, due: Date?) {
+        var title = raw
+        var dayOffset: Int? = nil
+        if title.contains("大后天") { dayOffset = 3 }
+        else if title.contains("后天") { dayOffset = 2 }
+        else if title.contains("明天") || title.contains("明早") || title.contains("明晚") { dayOffset = 1 }
+        else if title.contains("今天") || title.contains("今晚") || title.contains("今早") { dayOffset = 0 }
+
+        // 时段：明晚/今晚算晚上，明早/今早算早上
+        var isPM = false
+        var isNoon = false
+        if ["下午", "晚上", "傍晚", "夜里", "明晚", "今晚"].contains(where: { title.contains($0) }) { isPM = true }
+        if title.contains("中午") { isNoon = true }
+
+        // X点Y分 / X点半 / X:MM
+        var hour: Int? = nil
+        var minute = 0
+        let num = "([0-9]{1,2}|[一二两三四五六七八九十]{1,3})"
+        let patterns = [
+            num + "\\s*点\\s*(半|([0-9]{1,2}|[一二三四五六七八九十]{1,3})\\s*分?)?",
+            "([0-9]{1,2})\\s*[:：]\\s*([0-9]{2})",
+        ]
+        for (idx, pattern) in patterns.enumerated() {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let ns = title as NSString
+            guard let m = regex.firstMatch(in: title, range: NSRange(location: 0, length: ns.length)) else { continue }
+            let hourText = ns.substring(with: m.range(at: 1))
+            guard let h = parseNumber(hourText), h >= 0, h <= 24 else { continue }
+            if idx == 0 {
+                if m.range(at: 2).location != NSNotFound {
+                    let minText = ns.substring(with: m.range(at: 2))
+                    if minText == "半" { minute = 30 }
+                    else if m.range(at: 3).location != NSNotFound,
+                            let mi = parseNumber(ns.substring(with: m.range(at: 3))), mi < 60 {
+                        minute = mi
+                    }
+                }
+            } else {
+                guard let mi = Int(ns.substring(with: m.range(at: 2))), mi < 60 else { continue }
+                minute = mi
+            }
+            hour = h
+            title = ns.replacingCharacters(in: m.range, with: "")
+            break
+        }
+
+        guard dayOffset != nil || hour != nil else {
+            return (title.trimmingCharacters(in: CharacterSet(charactersIn: "，。,. 　")), nil)
+        }
+
+        // 剥掉日期/时段词（长词在前，避免剥一半）
+        for w in ["大后天", "后天", "明天", "今天", "明早", "明晚", "今晚", "今早",
+                  "上午", "下午", "晚上", "中午", "早上", "早晨", "凌晨", "傍晚", "夜里",
+                  "的时候", "时候"] {
+            title = title.replacingOccurrences(of: w, with: "")
+        }
+        title = title.trimmingCharacters(in: CharacterSet(charactersIn: "，。,.！!？? 　的"))
+
+        let cal = Calendar.current
+        let now = Date()
+        var offset = dayOffset ?? 0
+        let dueHour: Int
+        let dueMinute: Int
+        if let h = hour {
+            var hh = h
+            if (isPM || isNoon) && hh < 12 { hh += 12 }
+            dueHour = hh
+            dueMinute = minute
+        } else {
+            // 只说了明天/后天/大后天没说几点：默认那天 9:00；只说今天没几点不硬定时间
+            guard offset >= 1 else { return (title, nil) }
+            dueHour = 9
+            dueMinute = 0
+        }
+        var due = cal.date(bySettingHour: dueHour % 24, minute: dueMinute, second: 0,
+                           of: cal.date(byAdding: .day, value: offset, to: cal.startOfDay(for: now)) ?? now) ?? now
+        if dueHour == 24 { due = cal.date(byAdding: .day, value: 1, to: due) ?? due }
+        // 今天（或没说哪天）的时间已过，顺延明天
+        if offset == 0 && due <= now {
+            offset = 1
+            due = cal.date(byAdding: .day, value: 1, to: due) ?? due
+        }
+        return (title, due)
+    }
+
+    /// 阿拉伯数字或中文数字（一到十二、两、二十五这类）转 Int。
+    private static func parseNumber(_ s: String) -> Int? {
+        if let v = Int(s) { return v }
+        let digits: [Character: Int] = ["零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+                                        "五": 5, "六": 6, "七": 7, "八": 8, "九": 9]
+        if s == "十" { return 10 }
+        if s.hasPrefix("十"), s.count == 2, let last = s.last, let v = digits[last] { return 10 + v }
+        if s.hasSuffix("十"), s.count == 2, let first = s.first, let v = digits[first] { return v * 10 }
+        if s.count == 3 {
+            let chars = Array(s)
+            if chars[1] == "十", let a = digits[chars[0]], let b = digits[chars[2]] { return a * 10 + b }
+        }
+        if s.count == 1, let c = s.first { return digits[c] }
+        return nil
     }
 
     private static func clean(_ text: String, removing words: [String]) -> String {
@@ -289,12 +435,26 @@ struct ModelClient {
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         if status != 200 {
-            let msg = ((json?["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(status)"
-            if status == 404 || msg.contains("not found") || msg.contains("不存在") || msg.contains("InvalidEndpoint") {
-                throw ModelError.modelNotFound(msg)
-            }
-            if status == 401 || status == 403 {
+            let errDict = json?["error"] as? [String: Any]
+            let msg = (errDict?["message"] as? String) ?? "HTTP \(status)"
+            // error.code 可能是字符串也可能是数字，一并纳入判断（方舟常把原因只写在 code 里）
+            let code: String
+            if let s = errDict?["code"] as? String { code = s }
+            else if let n = errDict?["code"] as? NSNumber { code = n.stringValue }
+            else { code = "" }
+            let combined = (msg + " " + code).lowercased()
+            // 密钥类错误不换候选模型，直接报
+            if status == 401 || status == 403 || combined.contains("key") || combined.contains("auth") {
                 throw ModelError.badKey
+            }
+            // 方舟模型/接入点不对常回 400（不只 404）：信息或代码含 model/endpoint/not found/不存在/
+            // InvalidEndpoint（大小写不敏感）都当模型名不对，换下一个候选 ID 再试
+            let modelMarkers = ["model", "endpoint", "not found", "notfound", "不存在", "invalidendpoint"]
+            let looksLikeModel = modelMarkers.contains(where: { combined.contains($0) })
+            if status == 404 || (status == 400 && looksLikeModel)
+                || combined.contains("not found") || combined.contains("不存在")
+                || combined.contains("invalidendpoint") {
+                throw ModelError.modelNotFound(msg)
             }
             throw ModelError.server(msg)
         }
