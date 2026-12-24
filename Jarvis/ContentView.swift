@@ -62,50 +62,26 @@ struct ContentView: View {
     private let deepBlue = Color(red: 0.02, green: 0.06, blue: 0.14)
 
     var body: some View {
-        ZStack {
-            background
-            VStack(spacing: 0) {
-                header
-                hudTopBar.padding(.top, 12)
-                orbSection.padding(.top, 4)
-                stateLine.padding(.top, 12)
-                statusDetail.padding(.top, 6)
-                latestExchange.padding(.top, 12).layoutPriority(1)
-                bottomHint.padding(.top, 8)
+        // 1.0 彻底重排:GeometryReader 锁死屏幕宽高,所有子视图宽度以屏幕为准,
+        // 背景装饰只作 .background 绝不参与布局;设置放底部固定大按钮栏,
+        // 对话区给明确剩余高度。0.8/0.9 真机设置被裁、下半屏空白的根治。
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            VStack(spacing: 8) {
+                header.frame(width: w - 32)
+                hudTopBar.frame(width: w - 32)
+                orbSection.frame(width: w - 32, height: 232)
+                stateLine
+                statusDetail.frame(width: w - 32)
+                latestExchange
+                    .frame(width: w - 32, height: max(120, h - 520))
+                bottomBar.frame(width: w - 32)
             }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // 设置齿轮固定右上角、喇叭固定左上角：独立浮层，不参与纵向布局，
-            // 不会被数据条/圆环挤掉或裁出屏幕（0.8 真机截图无设置入口的修复）
-            VStack {
-                HStack {
-                    headerButton(voiceReply ? "speaker.wave.2" : "speaker.slash") {
-                        voiceReply.toggle()
-                    }
-                    Spacer()
-                    Button { showSettings = true } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "gearshape.fill")
-                                .font(.system(size: 17, weight: .semibold))
-                            Text("设置").font(.system(size: 15, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .frame(height: 44)
-                        .background(Capsule().fill(cyan.opacity(0.30)))
-                        .overlay(Capsule().stroke(cyan.opacity(0.9), lineWidth: 1))
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("打开设置")
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 22)
-            .padding(.top, 8)
-            .zIndex(10)
+            .frame(width: w, height: h, alignment: .top)
+            .padding(.top, 6)
         }
+        .background(background)
         .preferredColorScheme(.dark)
         .onAppear {
             normalizeModelConfig()
@@ -174,34 +150,43 @@ struct ContentView: View {
 
     private var background: some View {
         ZStack {
-            // 深邃底：近黑蓝纵深渐变，中心偏上透出核心光
             LinearGradient(colors: [Color(red: 0.012, green: 0.035, blue: 0.085),
-                                    Color(red: 0.004, green: 0.012, blue: 0.035),
-                                    .black],
+                                    Color(red: 0.004, green: 0.012, blue: 0.035), .black],
                            startPoint: .top, endPoint: .bottom)
             RadialGradient(colors: [cyan.opacity(0.16), cyan.opacity(0.05), .clear],
-                           center: UnitPoint(x: 0.5, y: 0.34),
-                           startRadius: 10, endRadius: 420)
-            // 缓慢漂移的粒子星尘（确定性伪随机，不闪烁、不抢戏）
+                           center: UnitPoint(x: 0.5, y: 0.34), startRadius: 10, endRadius: 420)
             ParticleField(cyan: cyan)
-            // 极淡的同心发丝圈 + 十字准线，像全息投影的坐标层
-            ForEach([300, 460, 640, 840], id: \.self) { d in
-                Circle().stroke(cyan.opacity(0.045), lineWidth: 0.5)
-                    .frame(width: CGFloat(d), height: CGFloat(d)).offset(y: -110)
-            }
-            Rectangle().fill(cyan.opacity(0.05)).frame(width: 0.5).offset(y: -110)
-            Rectangle().fill(cyan.opacity(0.05)).frame(height: 0.5).offset(y: -110)
-            // 四角细线标，像取景框，收住整个画面
-            CornerBrackets(cyan: cyan)
-            // 边缘暗角，压出纵深
-            RadialGradient(colors: [.clear, .black.opacity(0.55)],
-                           center: .center, startRadius: 260, endRadius: 620)
         }
-        // 关键：大圆/准线只作装饰溢出显示，绝不能撑大布局把两边裁掉
-        // （0.8 真机：TIME/MODE、两侧数据、设置齿轮全被裁出屏幕）
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
         .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    /// 底部固定栏:大按钮「设置」+「朗读」,永远可见可点
+    private var bottomBar: some View {
+        HStack(spacing: 12) {
+            Button { showSettings = true } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "gearshape.fill").font(.system(size: 20, weight: .semibold))
+                    Text("设置").font(.system(size: 18, weight: .bold))
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity).frame(height: 56)
+                .background(RoundedRectangle(cornerRadius: 14).fill(cyan.opacity(0.35)))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(cyan, lineWidth: 1.5))
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel("打开设置")
+            Button { voiceReply.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: voiceReply ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                    Text(voiceReply ? "朗读开" : "朗读关").font(.system(size: 16, weight: .semibold))
+                }
+                .foregroundStyle(cyan)
+                .frame(width: 130, height: 56)
+                .background(RoundedRectangle(cornerRadius: 14).fill(.white.opacity(0.06)))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(cyan.opacity(0.6), lineWidth: 1))
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
     }
 
     private var header: some View {
@@ -284,30 +269,13 @@ struct ContentView: View {
     }
 
     private var orbSection: some View {
-        ZStack {
-            // 圆环两侧的数据弧标注，像电影里全息界面围着核心的数据层
-            HStack {
-                VStack(alignment: .leading, spacing: 14) {
-                    sideData("VOICE", voiceReply ? "开" : "关")
-                    sideData("听", continuousMode ? "连续" : "单句")
-                    sideData("记忆", jarvisMemory.isEmpty ? "无" : "\(jarvisMemory.split(separator: "\n").count)条")
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 14) {
-                    sideData("状态", stateLabel)
-                    sideData("上次比价", lastPriceKeyword.isEmpty ? "—" : String(lastPriceKeyword.prefix(6)))
-                    sideData("话题", lastTopic.isEmpty ? "—" : String(lastTopic.prefix(6)))
-                }
-            }
-            .padding(.horizontal, 2)
-            Button { orbTapped() } label: {
-                HoloOrb(listening: speech.isListening, speaking: speaker.isSpeaking, thinking: thinking,
-                        level: CGFloat(speech.level), cyan: cyan)
-                    .frame(width: 248, height: 248)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(speech.isListening ? "正在听，点一下暂停" : "点圆环说话")
+        Button { orbTapped() } label: {
+            HoloOrb(listening: speech.isListening, speaking: speaker.isSpeaking, thinking: thinking,
+                    level: CGFloat(speech.level), cyan: cyan)
+                .frame(width: 224, height: 224)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(speech.isListening ? "正在听，点一下暂停" : "点圆环说话")
     }
     private func sideData(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -460,8 +428,6 @@ struct ContentView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .frame(minHeight: 170)
         .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.04)))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(cyan.opacity(0.22), lineWidth: 0.5))
     }
@@ -667,7 +633,7 @@ struct ContentView: View {
                 Section {
                     Text("能干的都在：聊天问答、查天气、内部比价、查新闻搜索、提醒备忘、记住偏好、打开软件、微信复制打开、导航、打电话发短信先确认、运行快捷指令、状态汇报。主界面只留圆环和对话，功能没丢。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
-                    Text("贾维斯 0.9 · 脑子 DeepSeek-V4-Pro 正式版 · 付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
+                    Text("贾维斯 1.0 · 脑子 DeepSeek-V4-Pro 正式版 · 付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
                 }
                 .listRowBackground(Color.white.opacity(0.05))
