@@ -577,8 +577,11 @@ struct ContentView: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .onChange(of: modelKey) { _, v in
-                            KeychainStore.save(v.trimmingCharacters(in: .whitespacesAndNewlines),
-                                               account: modelChannelId)
+                            // 输入框变空（全选删除待重填、切换通道时程序赋值）不存：
+                            // 空值绝不覆盖/删除钥匙串里已有密钥，填入新密钥才更新。
+                            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty else { return }
+                            KeychainStore.save(trimmed, account: modelChannelId)
                         }
                     TextField("接口地址", text: $modelBaseURL).autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -1382,6 +1385,7 @@ struct CornerBrackets: View {
 
 /// 密钥存钥匙串，不落明文文件。保存/读取都按通道 account 对齐；
 /// 保存先更新、没有再新增，并回读校验，失败不假装存好。
+/// 空值不存、不删：输入框清空或切换通道的程序赋值都不能冲掉已有密钥。
 enum KeychainStore {
     private static let service = "com.xiaoxie.jarvis"
     private static let defaultAccount = "modelKey"
@@ -1389,13 +1393,10 @@ enum KeychainStore {
     @discardableResult
     static func save(_ value: String, account: String = defaultAccount) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
                                     kSecAttrAccount as String: account]
-        if trimmed.isEmpty {
-            SecItemDelete(query as CFDictionary)
-            return true
-        }
         let attrs: [String: Any] = [kSecValueData as String: Data(trimmed.utf8),
                                     kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         var status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
