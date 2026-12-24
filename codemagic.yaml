@@ -37,3 +37,46 @@ workflows:
           ls -lh Jarvis-unsigned.ipa
     artifacts:
       - Jarvis-unsigned.ipa
+
+  ios-runner-unsigned:
+    name: JarvisRunner unsigned build
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: 打印 Xcode 版本
+        script: |
+          xcodebuild -version
+      - name: 不签名编译操控组件（build-for-testing）
+        script: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project Jarvis.xcodeproj \
+            -scheme JarvisRunner \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+      - name: 验证 .xctest 嵌套结构并打包未签名 ipa
+        script: |
+          set -e
+          PRODUCTS="build/Build/Products/Release-iphoneos"
+          ls -la "$PRODUCTS"
+          RUNNER_APP="$(find "$PRODUCTS" -maxdepth 1 -name '*-Runner.app' | sort | head -1)"
+          test -n "$RUNNER_APP"
+          echo "Runner: $RUNNER_APP"
+          find "$RUNNER_APP" -maxdepth 3 | sort
+          python3 scripts/verify_runner_bundle.py "$RUNNER_APP"
+          rm -rf Payload JarvisRunner-unsigned.ipa
+          mkdir Payload
+          cp -R "$RUNNER_APP" Payload/
+          zip -qry JarvisRunner-unsigned.ipa Payload
+          ls -lh JarvisRunner-unsigned.ipa
+    artifacts:
+      - JarvisRunner-unsigned.ipa
+      - build/Build/Products/*.xctestrun
