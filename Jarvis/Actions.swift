@@ -8,6 +8,7 @@ enum JarvisAction {
     case openApp(name: String, url: URL)
     case call(number: String)
     case sms(number: String, body: String)
+    case wechatMessage(contact: String, body: String) // 打开微信+复制内容；内部点按打字苹果挡住，不假装已发
     case runShortcut(name: String, input: String)
     case priceCompare(keyword: String)
     case priceAsk                       // 没听清比什么，先问一句
@@ -29,13 +30,16 @@ enum JarvisAction {
         case .openApp(let name, _): return "好的，先生。正在为您打开\(name)。"
         case .call(let n): return "先生，准备拨打 \(n)，请您确认。"
         case .sms(let n, let b): return "先生，短信已备好，发给 \(n)：\(b)。请您确认发送。"
+        case .wechatMessage(let contact, let b):
+            if b.isEmpty { return "先生，发给\(contact)什么？把要说的话告诉我。" }
+            return "先生，准备打开微信，给\(contact)发：「\(b)」。苹果不让我在微信里面点按打字，我会先把这句复制好，您点开\(contact)的对话粘贴发送就行。我还没发，不假装已发。请您确认打开微信。"
         case .runShortcut(let name, _): return "好的，先生。正在运行快捷指令「\(name)」。"
-        case .priceCompare(let k): return "好的，先生。我在内部为您查「\(k)」三家的价格，查完直接告诉您，不打开外部软件。只比价，下单付款由您本人确认。"
+        case .priceCompare(let k): return "好的，先生。正在为您查「\(k)」三家的价格。只比价，下单付款由您本人确认。"
         case .priceAsk: return "先生，比什么？把商品名说给我，比如耳机。"
         case .priceFollowUp(let k):
             return k.isEmpty
                 ? "先生，还没开始比。您说比什么，我马上查。"
-                : "先生，正在内部为您比「\(k)」，查完直接报结论，不用您打开任何软件。"
+                : "先生，上次比的是「\(k)」。您再说一次比价，我按设置里的查价方式重新查。"
         case .webSearch(let k): return "好的，先生。我在内部为您查「\(k)」，查完直接告诉您。"
         case .navigate(let p): return "好的，先生。正在为您导航去\(p)。"
         case .weather(let c): return c.isEmpty ? "好的，先生。正在为您查天气。" : "好的，先生。正在为您查\(c)的天气。"
@@ -57,6 +61,7 @@ enum JarvisAction {
     var needsConfirm: Bool {
         switch self {
         case .sms, .call: return true
+        case .wechatMessage(_, let body): return !body.isEmpty  // 发送类先确认；没内容只问一句不弹窗
         default: return false
         }
     }
@@ -77,6 +82,11 @@ enum JarvisAction {
         case .sms(let n, let body):
             let q = body.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
             open(URL(string: "sms:\(n.filter { $0.isNumber || $0 == "+" })&body=\(q)"), fail: "先生，短信没打开。")
+        case .wechatMessage(_, let body):
+            // 尽量直达：内容先复制好再打开微信；微信内部选人/点按/打字/发送
+            // 苹果沙盒挡住，贾维斯做不了，绝不假装已发送
+            if !body.isEmpty { UIPasteboard.general.string = body }
+            open(URL(string: "weixin://"), fail: "先生，微信没打开成功，可能还没装。内容已复制好，您手动打开微信粘贴即可。")
         case .runShortcut(let name, let input):
             var c = URLComponents(string: "shortcuts://run-shortcut")!
             c.queryItems = [URLQueryItem(name: "name", value: name),

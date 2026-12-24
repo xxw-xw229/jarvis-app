@@ -54,6 +54,9 @@ struct JarvisBrain {
         if (text.contains("你好") || text.contains("您好") || text.contains("贾维斯")) && isShortGreeting(text) {
             return .replyOnly(greeting())
         }
+        // 微信发消息：「给小伟发微信说…」「打开微信给小伟发消息…」
+        // 必须排在比价/打开软件前面，免得内容里的「多少钱/打开」把指令截走
+        if let action = parseWechatMessage(text) { return action }
         // 比价追问：「你帮我比价了没有啊」是催进度，不是新商品，绝不当关键词
         if isPriceFollowUp(text) {
             return .priceFollowUp(keyword: lastKeyword)
@@ -63,7 +66,7 @@ struct JarvisBrain {
             if text.contains("算了") || text.contains("不用") || text.contains("取消") {
                 return .replyOnly("好的，先生，那先不比了。")
             }
-            let otherIntent = ["打开", "天气", "导航", "提醒", "状态", "汇报", "系统", "你好", "怎么办", "划算", "值得", "为什么", "打电话", "短信", "翻译", "搜索", "搜一下"]
+            let otherIntent = ["打开", "天气", "导航", "提醒", "状态", "汇报", "系统", "你好", "怎么办", "划算", "值得", "为什么", "打电话", "短信", "微信", "翻译", "搜索", "搜一下"]
             if !otherIntent.contains(where: { text.contains($0) }) {
                 if let kw = extractProduct(text) { return .priceCompare(keyword: kw) }
                 return .priceAsk
@@ -171,6 +174,41 @@ struct JarvisBrain {
     }
 
     static let unknownReply = "先生，这句我还没听懂。您可以说：打开微信、帮我比价耳机、导航去机场、提醒我买牛奶、今天天气怎么样。"
+
+    /// 微信发消息解析。认这几种说法：
+    /// 「给小伟发微信说我到了」「给小伟发个微信：我到了」
+    /// 「打开微信给小伟发消息说我到了」「微信上给小伟发我到了」
+    /// 「给小伟微信说我到了」。联系人或内容缺一也能认，内容空时上层会问一句。
+    /// 「微信上有人骂我」这类没「给…发」的句子不认，交大模型。
+    private static func parseWechatMessage(_ text: String) -> JarvisAction? {
+        guard text.contains("微信") else { return nil }
+        let patterns = [
+            "^(?:帮我|请)?(?:打开微信[，。,、]?)?给(.+?)发(?:个|条)?微信(?:消息)?(?:说|告诉他|告诉她)?[：:，。,、]?(.*)$",
+            "^(?:帮我|请)?(?:打开微信[，。,、]?)?给(.+?)发(?:个|条)?(?:微信)?消息(?:说)?[：:，。,、]?(.*)$",
+            "^(?:帮我|请)?微信(?:上|里)?给(.+?)发(?:个|条)?(?:消息)?(?:说)?[：:，。,、]?(.*)$",
+            "^(?:帮我|请)?给(.+?)微信(?:上|里)?(?:说|发)[：:，。,、]?(.*)$",
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let ns = text as NSString
+            guard let m = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+                  m.numberOfRanges >= 3 else { continue }
+            var contact = ns.substring(with: m.range(at: 1))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "，。,.！!？? 　"))
+            for tail in ["的微信", "微信"] where contact.hasSuffix(tail) && contact.count > tail.count {
+                contact = String(contact.dropLast(tail.count))
+            }
+            var body = ns.substring(with: m.range(at: 2))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "，。,. 　"))
+            body = body.trimmingCharacters(in: CharacterSet(charactersIn: "“”\"'「」"))
+            // 联系人太长多半是误认（整句话），不硬套
+            guard !contact.isEmpty, contact.count <= 12 else { continue }
+            // 红包/转账是付款，不当普通消息，交大模型说明白由本人操作
+            if body.hasPrefix("红包") || body.hasPrefix("转账") { return nil }
+            return .wechatMessage(contact: contact, body: body)
+        }
+        return nil
+    }
 
     /// 追问句：「比价了没有」「比完了吗」「结果怎么样了」——问的是进度，不是商品。
     private static func isPriceFollowUp(_ text: String) -> Bool {

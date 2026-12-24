@@ -17,8 +17,8 @@ struct ChatLine: Identifiable {
 /// - 设置页打开、确认弹窗出现、打字聚焦时暂停连续听，关掉/失焦后恢复；
 /// - 连续空识别 3 次或识别报错就停连续听并提示，点圆环继续，不无限重启；
 /// - workToken 代次号：新指令/点圆环打断/说退下都会让旧异步任务作废，
-///   旧结果不播报、不跳转；比价/搜索/新闻全在内部查完播报，默认不跳外部软件，
-///   只有先生明确说「打开」或亲手点三家按钮才打开。
+///   旧结果不播报、不跳转；查价方式开关：内部自己查（默认）查完播报不跳外部，
+///   打开手机软件查才跳京东（淘宝/拼多多按钮切换）；搜索/新闻始终内部查完播报。
 struct ContentView: View {
     @StateObject private var speech = SpeechRecognizer()
     @StateObject private var speaker = Speaker()
@@ -40,6 +40,9 @@ struct ContentView: View {
     @AppStorage("modelName") private var modelName = ModelChannel.default.model
     @AppStorage("voiceReply") private var voiceReply = true
     @AppStorage("continuousMode") private var continuousMode = true
+    /// 查价方式开关：internal=内部自己查完播报（默认，不跳外部）；
+    /// external=打开手机软件查（跳京东搜索，淘宝/拼多多按钮切换）
+    @AppStorage("priceCheckMode") private var priceCheckMode = "internal"
     @State private var continuousActive = true   // 本次打开的连续听开关，说「退下」关
     @State private var modelKey = ""
     @State private var lastHandledText = ""
@@ -464,6 +467,20 @@ struct ContentView: View {
                 }
                 .listRowBackground(Color.white.opacity(0.05))
                 Section {
+                    Picker("查价方式", selection: $priceCheckMode) {
+                        Text("内部自己查").tag("internal")
+                        Text("打开手机软件查").tag("external")
+                    }
+                    .pickerStyle(.segmented)
+                    Text(priceCheckMode == "external"
+                         ? "说「帮我比价耳机」，我直接打开京东搜索耳机；回贾维斯点淘宝、拼多多按钮切换看。只打开看价，下单付款您本人确认。"
+                         : "说「帮我比价耳机」，我在贾维斯内部查完直接告诉您哪家便宜，不打开京东、淘宝、拼多多，不用来回切软件。")
+                        .font(.footnote).foregroundStyle(.white.opacity(0.55))
+                } header: {
+                    Text("查价方式").foregroundStyle(cyan).font(.caption.weight(.semibold)).tracking(2)
+                }
+                .listRowBackground(Color.white.opacity(0.05))
+                Section {
                     Picker("通道", selection: $modelChannelId) {
                         ForEach(ModelChannel.presets) { ch in
                             Text(ch.name).tag(ch.id)
@@ -692,6 +709,22 @@ struct ContentView: View {
             return
         }
 
+        // 查价方式也能口头切：「查价方式改成打开软件查」「查价方式改回内部查」
+        if text.contains("查价方式") || text.contains("比价方式") {
+            if text.contains("打开") || text.contains("软件") || text.contains("外部") {
+                priceCheckMode = "external"
+                reply("好的，先生。查价方式已切到打开手机软件查：以后比价我直接打开京东搜索，淘宝、拼多多按钮切换。设置里也能改回来。")
+            } else if text.contains("内部") || text.contains("自己查") {
+                priceCheckMode = "internal"
+                reply("好的，先生。查价方式已切回内部自己查：以后比价我在内部查完直接告诉您，不打开外部软件。")
+            } else {
+                reply(priceCheckMode == "external"
+                      ? "先生，现在查价方式是打开手机软件查。说「查价方式改回内部查」就能切回去，设置里也有开关。"
+                      : "先生，现在查价方式是内部自己查。说「查价方式改成打开软件查」就能切换，设置里也有开关。")
+            }
+            return
+        }
+
         let action = JarvisBrain.parse(text, lastKeyword: lastPriceKeyword, awaitingProduct: awaitingProduct)
         awaitingProduct = false
 
@@ -706,17 +739,28 @@ struct ContentView: View {
         case .priceCompare(let kw):
             lastPriceKeyword = kw
             withAnimation(.spring(duration: 0.35)) { priceKeyword = kw; selectedSite = .jd }
-            thinking = true
-            thinkingText = "正在查「\(kw)」的价格…"
-            reply("好的，先生。正在查「\(kw)」的价格…",
-                  speakText: "好的，先生，正在查\(kw)的价格。", keepThinking: true)
-            Task {
-                let (brief, _) = await SearchService.priceBriefing(keyword: kw)
-                guard token == workToken else { return }   // 旧任务不播报不跳转
-                thinking = false
-                // 内部查完直接播报结论，默认不跳京东等外部软件；
-                // 先生明确说「打开京东」或亲手点三家按钮才打开
-                reply(brief)
+            if priceCheckMode == "external" {
+                // 打开手机软件查：一句话说完播报就跳京东搜索，不用先生再点；
+                // 回贾维斯后淘宝/拼多多按钮一键切换。播报真结束才跳，新指令可取消
+                reply("好的，先生。按您选的打开软件查，正在打开京东搜索「\(kw)」；看完回贾维斯，点淘宝、拼多多按钮切换。只看价，下单付款您本人确认。",
+                      speakText: "好的，先生，正在打开京东搜索\(kw)。",
+                      onDone: {
+                          guard token == workToken else { return }
+                          PriceSites.jd.openSearch(kw)
+                      })
+            } else {
+                // 内部自己查（默认）：内部查完直接播报结论，绝不跳京东等外部软件，
+                // 一句话自主完成，不用来回切；明确说「打开京东」或亲手点按钮才打开
+                thinking = true
+                thinkingText = "正在内部查「\(kw)」的价格…"
+                reply("好的，先生。我在内部查「\(kw)」三家的价格，查完直接告诉您，不打开外部软件。",
+                      speakText: "好的，先生，正在内部查\(kw)的价格。", keepThinking: true)
+                Task {
+                    let (brief, _) = await SearchService.priceBriefing(keyword: kw)
+                    guard token == workToken else { return }   // 旧任务不播报不跳转
+                    thinking = false
+                    reply(brief)
+                }
             }
         case .weather(let city):
             thinking = true
