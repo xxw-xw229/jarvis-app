@@ -17,7 +17,8 @@ struct ChatLine: Identifiable {
 /// - 设置页打开、确认弹窗出现、打字聚焦时暂停连续听，关掉/失焦后恢复；
 /// - 连续空识别 3 次或识别报错就停连续听并提示，点圆环继续，不无限重启；
 /// - workToken 代次号：新指令/点圆环打断/说退下都会让旧异步任务作废，
-///   旧结果不播报、不跳转；比价等播报真说完才打开京东。
+///   旧结果不播报、不跳转；比价/搜索/新闻全在内部查完播报，默认不跳外部软件，
+///   只有先生明确说「打开」或亲手点三家按钮才打开。
 struct ContentView: View {
     @StateObject private var speech = SpeechRecognizer()
     @StateObject private var speaker = Speaker()
@@ -77,7 +78,7 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            modelKey = KeychainStore.load(account: modelChannelId) ?? KeychainStore.load() ?? ""
+            normalizeModelConfig()
             if !greeted {
                 greeted = true
                 reply(JarvisBrain.greeting())   // 说完自动继续听（连续对话）
@@ -94,7 +95,13 @@ struct ContentView: View {
         }
         // 设置页打开暂停听，关闭恢复
         .onChange(of: showSettings) { _, open in
-            if open { pauseListening() } else { scheduleResume(delay: 0.5) }
+            if open {
+                normalizeModelConfig()
+                pauseListening()
+            } else {
+                normalizeModelConfig()   // 关设置时再核一遍，密钥/地址/模型名对齐
+                scheduleResume(delay: 0.5)
+            }
         }
         // 确认弹窗出现暂停听，关闭恢复
         .onChange(of: pending == nil) { _, isNil in
@@ -391,6 +398,56 @@ struct ContentView: View {
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(cyan.opacity(0.28), lineWidth: 1)))
     }
 
+    // MARK: - 大模型配置对齐（修 0.4 真机 bug）
+
+    /// 0.4 真机：设置页显示「已填密钥」却仍提示填密钥。根因是旧版本把空的
+    /// 接口地址/模型名存进了 AppStorage，覆盖了预置默认值，isConfigured 因此为假，
+    /// 误报成没填密钥。这里每次打开/关设置/调用前都对齐：
+    /// 预置通道的空地址/空模型名自动补回预置值；密钥去空白；
+    /// 状态里没密钥就从钥匙串按当前通道读（读不到再读旧版默认账户并迁移）。
+    private func normalizeModelConfig() {
+        if ModelChannel.presets.first(where: { $0.id == modelChannelId }) == nil {
+            modelChannelId = ModelChannel.default.id
+        }
+        if let ch = ModelChannel.presets.first(where: { $0.id == modelChannelId }), ch.id != "custom" {
+            if modelBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                modelBaseURL = ch.baseURL
+            }
+            if modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                modelName = ch.model
+            }
+        }
+        modelBaseURL = modelBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        modelName = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        modelKey = modelKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if modelKey.isEmpty {
+            if let saved = KeychainStore.load(account: modelChannelId), !saved.isEmpty {
+                modelKey = saved
+            } else if let legacy = KeychainStore.load(), !legacy.isEmpty {
+                modelKey = legacy
+                KeychainStore.save(legacy, account: modelChannelId)   // 旧账户迁移到当前通道
+            }
+        }
+    }
+
+    /// 对齐后造客户端：保存通道与读取通道永远是同一个 modelChannelId。
+    private func makeModelClient() -> ModelClient {
+        normalizeModelConfig()
+        return ModelClient(baseURL: modelBaseURL, apiKey: modelKey, model: modelName)
+    }
+
+    private var modelConfigStatus: String {
+        let key = modelKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if key.isEmpty {
+            return "还没填密钥：填上火山方舟的密钥，闲聊问答就全走 DeepSeek V3 免费额度。"
+        }
+        if modelBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "已填密钥，但接口地址/模型名是空的：选预置通道会自动补上，自定义通道请把两栏填满。"
+        }
+        return "已填密钥：闲聊、问答、听不懂的指令全走大模型。"
+    }
+
     private var settingsSheet: some View {
         NavigationStack {
             Form {
@@ -412,28 +469,40 @@ struct ContentView: View {
                             Text(ch.name).tag(ch.id)
                         }
                     }
-                    .onChange(of: modelChannelId) { _, id in
+                    .onChange(of: modelChannelId) { oldId, id in
                         if let ch = ModelChannel.presets.first(where: { $0.id == id }), id != "custom" {
                             modelBaseURL = ch.baseURL
                             modelName = ch.model
                         }
-                        modelKey = KeychainStore.load(account: id) ?? ""
+                        if let saved = KeychainStore.load(account: id), !saved.isEmpty {
+                            modelKey = saved
+                        } else if oldId.hasPrefix("ark-"), id.hasPrefix("ark-"),
+                                  !modelKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            // 方舟两个通道共用同一把密钥，切换时带过去并存到新通道
+                            KeychainStore.save(modelKey, account: id)
+                        } else {
+                            modelKey = ""
+                        }
+                        normalizeModelConfig()
                     }
                     if let ch = ModelChannel.presets.first(where: { $0.id == modelChannelId }) {
                         Text(ch.note).font(.footnote).foregroundStyle(.white.opacity(0.55))
                     }
                     SecureField("密钥（只填这一次，存本机，不发聊天）", text: $modelKey)
                         .foregroundStyle(.white)
-                        .onChange(of: modelKey) { _, v in KeychainStore.save(v, account: modelChannelId) }
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .onChange(of: modelKey) { _, v in
+                            KeychainStore.save(v.trimmingCharacters(in: .whitespacesAndNewlines),
+                                               account: modelChannelId)
+                        }
                     TextField("接口地址", text: $modelBaseURL).autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .foregroundStyle(.white)
                     TextField("模型名", text: $modelName).autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .foregroundStyle(.white)
-                    Text(modelKey.isEmpty
-                         ? "还没填密钥：填上火山方舟的密钥，闲聊问答就全走 DeepSeek V3 免费额度。"
-                         : "已填密钥：闲聊、问答、听不懂的指令全走大模型。")
+                    Text(modelConfigStatus)
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
                 } header: {
                     Text("大模型通道（一键选，只填一次密钥）").foregroundStyle(cyan).font(.caption.weight(.semibold)).tracking(2)
@@ -456,7 +525,10 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showSettings = false }.foregroundStyle(cyan)
+                    Button("完成") {
+                        normalizeModelConfig()
+                        showSettings = false
+                    }.foregroundStyle(cyan)
                 }
             }
         }
@@ -553,7 +625,7 @@ struct ContentView: View {
 
     /// 回复：播报前先停聆听、取消待恢复，防自己听自己。
     /// - keepThinking：中间句「正在查」，说完不恢复听，等最终结果；
-    /// - onDone：播报真说完才做（比价跳转）；语音关时改短延迟、可取消；
+    /// - onDone：播报真说完才做（状态汇报接力等）；语音关时改短延迟、可取消；
     /// - 都没有：说完自动接着听（连续对话）。
     /// 和上一条回复一模一样不刷屏，但播报照走（Speaker 去重也会回调 onDone，不卡死）。
     private func reply(_ text: String, speakText: String? = nil,
@@ -642,13 +714,9 @@ struct ContentView: View {
                 let (brief, _) = await SearchService.priceBriefing(keyword: kw)
                 guard token == workToken else { return }   // 旧任务不播报不跳转
                 thinking = false
-                // 播报真说完才打开京东（语音关时短延迟），三家按钮保留切换
-                reply(brief, onDone: {
-                    guard token == workToken, scenePhase == .active,
-                          !showSettings, pending == nil else { return }
-                    focus = nil
-                    action.perform { fail in reply(fail) }
-                })
+                // 内部查完直接播报结论，默认不跳京东等外部软件；
+                // 先生明确说「打开京东」或亲手点三家按钮才打开
+                reply(brief)
             }
         case .weather(let city):
             thinking = true
@@ -671,13 +739,13 @@ struct ContentView: View {
             thinking = true
             thinkingText = "正在查\(topic)…"
             reply(action.confirmText, speakText: "好的，先生，正在查。", keepThinking: true)
-            Task { await searchAndBrief(query: "\(topic) 新闻", topic: topic, fallback: nil, token: token) }
+            Task { await searchAndBrief(query: "\(topic) 新闻", topic: topic, token: token) }
         case .webSearch(let kw):
             lastTopic = kw
             thinking = true
             thinkingText = "正在查\(kw)…"
             reply(action.confirmText, speakText: "好的，先生，正在查。", keepThinking: true)
-            Task { await searchAndBrief(query: kw, topic: kw, fallback: action, token: token) }
+            Task { await searchAndBrief(query: kw, topic: kw, token: token) }
         case .statusReport:
             thinking = true
             thinkingText = "正在汇总状态…"
@@ -703,25 +771,17 @@ struct ContentView: View {
         }
     }
 
-    /// 搜索/新闻：自己查、自己总结播报；查不到如实说，搜索类兜底打开网页。
-    private func searchAndBrief(query: String, topic: String, fallback: JarvisAction?, token: Int) async {
+    /// 搜索/新闻：内部自己查、自己总结播报；查不到如实说，绝不自动打开网页/外部软件。
+    private func searchAndBrief(query: String, topic: String, token: Int) async {
         let hits = await SearchService.search(query)
         guard token == workToken else { return }
         guard !hits.isEmpty else {
             thinking = false
-            if let fallback {
-                reply("先生，「\(topic)」我没查到可靠结果，打开网页您看看。", onDone: {
-                    guard token == workToken, scenePhase == .active,
-                          !showSettings, pending == nil else { return }
-                    fallback.perform { fail in reply(fail) }
-                })
-            } else {
-                reply("先生，\(topic)我没查到，不敢瞎报。稍后再试试。")
-            }
+            reply("先生，「\(topic)」我在内部没查到可靠结果，不敢瞎报。您可以换个说法让我再查，或明确说「打开浏览器」我再打开。")
             return
         }
         // 接了大模型就让它总结，没接就本地拼标题摘要，都不编造
-        let client = ModelClient(baseURL: modelBaseURL, apiKey: modelKey, model: modelName)
+        let client = makeModelClient()
         if client.isConfigured {
             let material = hits.prefix(5).map { "标题：\($0.title)\n摘要：\($0.snippet)" }.joined(separator: "\n---\n")
             let prompt = "根据下面查到的公开结果，用管家口吻简短总结「\(topic)」给先生听，不超过150字，只用材料里的事实，不编造：\n\(material)"
@@ -826,9 +886,13 @@ struct ContentView: View {
 
     /// 闲聊/问答/听不懂：全走大模型（默认火山方舟 DeepSeek V3 免费额度），带上下文。
     private func askModel(_ text: String, token: Int) {
-        let client = ModelClient(baseURL: modelBaseURL, apiKey: modelKey, model: modelName)
+        let client = makeModelClient()   // 调用前对齐配置，预置通道空地址/模型名自动补回
         guard client.isConfigured else {
-            reply("先生，这句要大模型来答。去右上角设置，通道已选好火山方舟 DeepSeek V3，只填一次密钥就行，填完所有问答都走它。")
+            if client.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                reply("先生，这句要大模型来答。去右上角设置，通道已选好火山方舟 DeepSeek V3，只填一次密钥就行，填完所有问答都走它。")
+            } else {
+                reply("先生，密钥在，但接口地址或模型名是空的。去右上角设置选火山方舟 DeepSeek V3 通道，会自动补上；自定义通道请把两栏填满。")
+            }
             return
         }
         let history = lines.dropLast().suffix(6).map { ($0.fromUser, $0.text) }
@@ -992,21 +1056,38 @@ struct HoloOrb: View {
     }
 }
 
-/// 密钥存钥匙串，不落明文文件
+/// 密钥存钥匙串，不落明文文件。保存/读取都按通道 account 对齐；
+/// 保存先更新、没有再新增，并回读校验，失败不假装存好。
 enum KeychainStore {
     private static let service = "com.xiaoxie.jarvis"
     private static let defaultAccount = "modelKey"
 
-    static func save(_ value: String, account: String = defaultAccount) {
-        let data = Data(value.utf8)
+    @discardableResult
+    static func save(_ value: String, account: String = defaultAccount) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
                                     kSecAttrAccount as String: account]
-        SecItemDelete(query as CFDictionary)
-        if value.isEmpty { return }
-        var add = query
-        add[kSecValueData as String] = data
-        SecItemAdd(add as CFDictionary, nil)
+        if trimmed.isEmpty {
+            SecItemDelete(query as CFDictionary)
+            return true
+        }
+        let attrs: [String: Any] = [kSecValueData as String: Data(trimmed.utf8),
+                                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        var status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = query
+            for (k, v) in attrs { add[k] = v }
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
+        if status != errSecSuccess {
+            // 更新/新增都失败时删掉重加一次（旧条目属性冲突等情况）
+            SecItemDelete(query as CFDictionary)
+            var add = query
+            for (k, v) in attrs { add[k] = v }
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
+        return status == errSecSuccess && load(account: account) == trimmed
     }
 
     static func load(account: String = defaultAccount) -> String? {
@@ -1017,7 +1098,9 @@ enum KeychainStore {
                                     kSecMatchLimit as String: kSecMatchLimitOne]
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+              let data = item as? Data,
+              let value = String(data: data, encoding: .utf8) else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }

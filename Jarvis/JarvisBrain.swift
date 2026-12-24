@@ -143,6 +143,14 @@ struct JarvisBrain {
         // 打开软件：带「打开/启动」时包含匹配+长名优先；
         // 不带时只认整句就是软件名（可带语气尾巴），「微信上有人骂我」不许开微信，交大模型。
         if text.contains("打开") || text.contains("开一下") || text.contains("启动") {
+            // 只有明确说「打开京东/淘宝/拼多多」才跳外部；带商品就打开那家搜索页
+            for site in PriceSites.allCases where text.contains(site.rawValue) {
+                let kw = extractProduct(text) ?? (lastKeyword.isEmpty ? nil : lastKeyword)
+                if let kw, let url = site.searchURL(kw) {
+                    return .openApp(name: "\(site.rawValue)搜索「\(kw)」", url: url)
+                }
+                break
+            }
             if let action = KnownApps.match(text) { return action }
             let name = clean(text, removing: ["帮我", "打开", "开一下", "启动"])
             return .replyOnly("先生，「\(name)」我还不会开。微信、淘宝、京东、抖音、美团、B站这些我都可以。")
@@ -183,7 +191,8 @@ struct JarvisBrain {
             // 比价/购买动词
             "比一下价", "比比价", "比价", "价格", "多少钱", "多少", "哪个便宜", "便宜一点", "便宜点", "便宜",
             "我想买", "我要买", "想买", "要买", "买一个", "买个", "买一台", "买台", "买",
-            "搜一下", "搜索", "查一下", "看看", "看一下", "找一下", "找找",
+            "搜一下", "搜索", "查一下", "看看", "看一下", "找一下", "找找", "找一款", "找一个", "找",
+            "三方比价", "三家比价", "三方", "三家", "告诉我答案", "告诉答案", "告诉我", "告诉", "答案",
             // 催促/口水话
             "贾维斯", "先生", "麻烦你", "麻烦", "帮我", "给我", "替我", "请你", "请",
             "赶紧", "赶快", "快点", "快去", "快", "去吧", "去", "来",
@@ -381,7 +390,11 @@ struct ModelClient {
     var apiKey: String
     var model: String
 
-    var isConfigured: Bool { !baseURL.isEmpty && !apiKey.isEmpty && !model.isEmpty }
+    var isConfigured: Bool {
+        !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     /// history：最近几轮 (是否用户, 内容)，让它记得上下文。
     func ask(_ prompt: String, history: [(Bool, String)] = [], memory: String = "") async throws -> String {
@@ -401,8 +414,9 @@ struct ModelClient {
 
     /// 方舟上 DeepSeek V3 的模型 ID 有几个版本，预置的若不对自动换着试，省得先生折腾。
     private var modelCandidates: [String] {
-        var list = [model]
-        if baseURL.contains("volces.com"), model.hasPrefix("deepseek-v3") {
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        var list = [cleanModel]
+        if baseURL.contains("volces.com"), cleanModel.hasPrefix("deepseek-v3") {
             for alt in ["deepseek-v3-250324", "deepseek-v3-241226", "deepseek-v3"] where !list.contains(alt) {
                 list.append(alt)
             }
@@ -411,13 +425,14 @@ struct ModelClient {
     }
 
     private func askOnce(_ prompt: String, history: [(Bool, String)], memory: String, modelName: String) async throws -> String {
-        let base = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = cleanBase.hasSuffix("/") ? String(cleanBase.dropLast()) : cleanBase
         guard let url = URL(string: base + "/chat/completions") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 45
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         var messages: [[String: String]] = [[
             "role": "system",
             "content": "你是贾维斯，钢铁侠的智能管家，正在为小谢先生服务。用中文回答，称呼他为先生，简短、靠谱、有分寸，带一点英式管家的幽默和调侃但不油腻，一般不超过150字。懂上下文，接着上文聊。不知道就如实说不知道，不编造价格、新闻和事实。涉及付款、删除、发送消息，只给建议，等本人确认。",

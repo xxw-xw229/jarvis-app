@@ -30,13 +30,13 @@ enum JarvisAction {
         case .call(let n): return "先生，准备拨打 \(n)，请您确认。"
         case .sms(let n, let b): return "先生，短信已备好，发给 \(n)：\(b)。请您确认发送。"
         case .runShortcut(let name, _): return "好的，先生。正在运行快捷指令「\(name)」。"
-        case .priceCompare(let k): return "好的，先生。正在为您查「\(k)」的价格，查完自动打开京东，淘宝、拼多多在下面可切换。只比价，下单付款由您本人确认。"
+        case .priceCompare(let k): return "好的，先生。我在内部为您查「\(k)」三家的价格，查完直接告诉您，不打开外部软件。只比价，下单付款由您本人确认。"
         case .priceAsk: return "先生，比什么？把商品名说给我，比如耳机。"
         case .priceFollowUp(let k):
             return k.isEmpty
                 ? "先生，还没开始比。您说比什么，我马上查。"
-                : "先生，正在为您比「\(k)」，京东已打开，淘宝、拼多多在下面点哪家看哪家。"
-        case .webSearch(let k): return "好的，先生。正在为您查「\(k)」。"
+                : "先生，正在内部为您比「\(k)」，查完直接报结论，不用您打开任何软件。"
+        case .webSearch(let k): return "好的，先生。我在内部为您查「\(k)」，查完直接告诉您。"
         case .navigate(let p): return "好的，先生。正在为您导航去\(p)。"
         case .weather(let c): return c.isEmpty ? "好的，先生。正在为您查天气。" : "好的，先生。正在为您查\(c)的天气。"
         case .news(let t): return "好的，先生。正在为您查\(t)。"
@@ -83,14 +83,10 @@ enum JarvisAction {
                             URLQueryItem(name: "input", value: "text"),
                             URLQueryItem(name: "text", value: input)]
             open(c.url, fail: "先生，快捷指令「\(name)」没跑起来，看看名字对不对。")
-        case .priceCompare(let k):
-            // 自动打开京东搜索，不用先生再点按钮；三家按钮保留切换
-            PriceSites.jd.openSearch(k)
-        case .priceAsk, .priceFollowUp:
+        case .priceCompare, .priceAsk, .priceFollowUp, .webSearch:
+            // 比价/搜索全在贾维斯内部查完播报（ContentView 异步处理），
+            // 默认绝不跳京东/浏览器等外部软件；只有先生明确说「打开」才打开
             break
-        case .webSearch(let k):
-            let q = k.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-            open(URL(string: "https://www.baidu.com/s?wd=\(q)"), fail: "先生，搜索没打开。")
         case .navigate(let p):
             let q = p.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
             if let amap = URL(string: "iosamap://path?sourceApplication=Jarvis&dname=\(q)&dev=0&t=0"),

@@ -191,7 +191,7 @@ struct SearchHit {
 }
 
 enum SearchService {
-    /// 必应公开结果（RSS 形式）。查不到返回空数组，调用方如实说并兜底打开网页。
+    /// 必应公开结果（RSS 形式），贾维斯内部联网查。查不到返回空数组，调用方如实说，不打开外部软件。
     static func search(_ query: String, limit: Int = 8) async -> [SearchHit] {
         let urlString = "https://www.bing.com/search?format=rss&cc=CN&setlang=zh-Hans&q=\(enc(query))"
         guard let url = URL(string: urlString) else { return [] }
@@ -253,7 +253,24 @@ enum SearchService {
     /// 只有 ≥2 家归属确定、且每家至少 2 个样本才说哪家便宜（每家只有 1 个样本不下结论）。
     /// 返回 (播报句, 是否查到价)
     static func priceBriefing(keyword: String) async -> (String, Bool) {
-        let hits = await search("\(keyword) 价格 京东 淘宝 拼多多", limit: 10)
+        // 内部多路查：综合 + 分家定向查三家域名，全在贾维斯内部完成，不打开京东等软件
+        let queries = ["\(keyword) 价格 京东 淘宝 拼多多",
+                       "\(keyword) 价格 site:jd.com",
+                       "\(keyword) 价格 site:taobao.com OR site:tmall.com",
+                       "\(keyword) 价格 site:pinduoduo.com OR site:yangkeduo.com"]
+        var hits: [SearchHit] = []
+        var seen = Set<String>()
+        await withTaskGroup(of: [SearchHit].self) { group in
+            for q in queries {
+                group.addTask { await search(q, limit: 10) }
+            }
+            for await batch in group {
+                for hit in batch {
+                    let key = hit.link + "|" + hit.title
+                    if seen.insert(key).inserted { hits.append(hit) }
+                }
+            }
+        }
         var prices: [String: [Double]] = [:]
         let pricePattern = "[¥￥]\\s?([0-9]{1,6}(?:\\.[0-9]{1,2})?)|([0-9]{1,6}(?:\\.[0-9]{1,2})?)\\s?元"
         let regex = try? NSRegularExpression(pattern: pricePattern)
@@ -303,7 +320,7 @@ enum SearchService {
             if let reference {
                 s += "另有网上参考价约\(fmtPrice(reference))元，归属没分清，没算进三家比价。"
             }
-            s += "价格以页面为准，正在打开京东核对。\(tail)"
+            s += "这是我内部查到的公开价，价格以商家页面为准。您说「打开京东」我再打开。\(tail)"
             return (s, true)
         }
         if named.count == 1 {
@@ -312,7 +329,7 @@ enum SearchService {
             if let reference {
                 s += "另有网上参考价约\(fmtPrice(reference))元，归属没分清。"
             }
-            s += "哪家便宜还下不了结论，正在打开京东核对三家。\(tail)"
+            s += "哪家便宜还下不了结论。您说「打开京东」我再打开核对。\(tail)"
             return (s, true)
         }
         // 0 家归属确定：只报参考价区间（或单个参考价），不归属、不下便宜结论
@@ -322,9 +339,9 @@ enum SearchService {
             let rangeText = (list.count > 1 && hi > lo)
                 ? "约\(fmtPrice(lo))到\(fmtPrice(hi))元"
                 : "约\(fmtPrice(median(list)))元"
-            return ("先生，「\(keyword)」网上参考价\(rangeText)，归属没分清，不敢说是哪家的。正在打开京东核对三家。\(tail)", true)
+            return ("先生，「\(keyword)」网上参考价\(rangeText)，归属没分清，不敢说是哪家的。您说「打开京东」我再打开核对。\(tail)", true)
         }
-        return ("先生，「\(keyword)」的可靠价格我没查到，不敢瞎报。正在打开京东搜索，淘宝、拼多多在下面可切换。\(tail)", false)
+        return ("先生，「\(keyword)」的可靠价格我在内部没查到，不敢瞎报，也不会自动打开京东。您可以换个更具体的商品名让我再查，或明确说「打开京东」我再打开。\(tail)", false)
     }
 
     /// 价格归属只认链接域名：jd.com→京东，taobao.com/tmall.com→淘宝，
