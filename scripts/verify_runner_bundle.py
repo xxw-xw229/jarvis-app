@@ -45,15 +45,15 @@ def main() -> int:
     if not app_exe or not (app / app_exe).exists():
         errors.append(f"Runner 可执行文件不存在: {app_exe or '(空)'}")
     # Runner.app 是 Xcode 模板生成的, 版本默认 1.0 不吃 target 设置;
-    # 打包前 stamp_runner_version.py 已盖成 1.0/9, 这里严格校验盖章结果。
+    # 打包前 stamp_runner_version.py 已盖成 1.1/11, 这里严格校验盖章结果。
     print(f"Runner.app  版本:      {app_plist.get('CFBundleShortVersionString', '?')} "
           f"(build {app_plist.get('CFBundleVersion', '?')})")
-    if str(app_plist.get("CFBundleShortVersionString", "")) != "1.0":
+    if str(app_plist.get("CFBundleShortVersionString", "")) != "1.1":
         errors.append(f"Runner 版本不对: {app_plist.get('CFBundleShortVersionString')}"
-                      "（应先跑 stamp_runner_version.py 盖 1.0）")
-    if str(app_plist.get("CFBundleVersion", "")) != "10":
+                      "（应先跑 stamp_runner_version.py 盖 1.1）")
+    if str(app_plist.get("CFBundleVersion", "")) != "11":
         errors.append(f"Runner build 号不对: {app_plist.get('CFBundleVersion')}"
-                      "（应先跑 stamp_runner_version.py 盖 8）")
+                      "（应先跑 stamp_runner_version.py 盖 11）")
 
     # dSYM/调试符号绝不能进包: 真机 siboot 会把 .xctest.dSYM 里的
     # DWARF 二进制当普通二进制重签, 报 __LINKEDIT is not the last
@@ -86,9 +86,9 @@ def main() -> int:
             errors.append(f".xctest 包类型不对: {plist.get('CFBundlePackageType')}")
         print(f"{xc.name}  版本:      {plist.get('CFBundleShortVersionString', '?')} "
               f"(build {plist.get('CFBundleVersion', '?')})")
-        if str(plist.get("CFBundleShortVersionString", "")) != "1.0":
+        if str(plist.get("CFBundleShortVersionString", "")) != "1.1":
             errors.append(f".xctest 版本不对: {plist.get('CFBundleShortVersionString')}")
-        if str(plist.get("CFBundleVersion", "")) != "10":
+        if str(plist.get("CFBundleVersion", "")) != "11":
             errors.append(f".xctest build 号不对: {plist.get('CFBundleVersion')}")
 
     if errors:
