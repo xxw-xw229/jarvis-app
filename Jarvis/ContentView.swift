@@ -55,6 +55,7 @@ struct ContentView: View {
     @State private var notice: String?                   // 暂停提示（没听清/识别出错）
     @State private var emptyCount = 0                    // 连续空识别次数
     @State private var workToken = 0                     // 任务代次号，旧任务结果作废
+    @State private var runnerStatus = "未检查"             // 操控组件探活结果，只显示不假装能控
     @Environment(\.scenePhase) private var scenePhase
 
     private let cyan = Color(red: 0.35, green: 0.85, blue: 1.0)
@@ -65,14 +66,14 @@ struct ContentView: View {
             background
             VStack(spacing: 0) {
                 header
-                hudTopBar.padding(.top, 10)
-                orbSection.padding(.top, 6)
-                stateLine.padding(.top, 18)
+                hudTopBar.padding(.top, 12)
+                orbSection.padding(.top, 4)
+                stateLine.padding(.top, 14)
                 statusDetail.padding(.top, 8)
                 latestExchange.padding(.top, 14)
                 bottomHint.padding(.top, 10)
             }
-            .padding(.horizontal, 26)
+            .padding(.horizontal, 22)
             .padding(.bottom, 14)
         }
         .preferredColorScheme(.dark)
@@ -143,24 +144,42 @@ struct ContentView: View {
 
     private var background: some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.01, green: 0.03, blue: 0.07), .black],
+            // 深邃底：近黑蓝纵深渐变，中心偏上透出核心光
+            LinearGradient(colors: [Color(red: 0.012, green: 0.035, blue: 0.085),
+                                    Color(red: 0.004, green: 0.012, blue: 0.035),
+                                    .black],
                            startPoint: .top, endPoint: .bottom)
-            // 圆环背后的柔光 + 同心发丝圈，克制不堆元素
-            Circle().fill(cyan.opacity(0.13)).frame(width: 460, height: 460)
-                .blur(radius: 110).offset(y: -120)
-            ForEach([360, 540, 720], id: \.self) { d in
-                Circle().stroke(cyan.opacity(0.05), lineWidth: 1)
-                    .frame(width: CGFloat(d), height: CGFloat(d)).offset(y: -120)
+            RadialGradient(colors: [cyan.opacity(0.16), cyan.opacity(0.05), .clear],
+                           center: UnitPoint(x: 0.5, y: 0.34),
+                           startRadius: 10, endRadius: 420)
+            // 缓慢漂移的粒子星尘（确定性伪随机，不闪烁、不抢戏）
+            ParticleField(cyan: cyan)
+            // 极淡的同心发丝圈 + 十字准线，像全息投影的坐标层
+            ForEach([300, 460, 640, 840], id: \.self) { d in
+                Circle().stroke(cyan.opacity(0.045), lineWidth: 0.5)
+                    .frame(width: CGFloat(d), height: CGFloat(d)).offset(y: -110)
             }
+            Rectangle().fill(cyan.opacity(0.05)).frame(width: 0.5).offset(y: -110)
+            Rectangle().fill(cyan.opacity(0.05)).frame(height: 0.5).offset(y: -110)
+            // 四角细线标，像取景框，收住整个画面
+            CornerBrackets(cyan: cyan)
+            // 边缘暗角，压出纵深
+            RadialGradient(colors: [.clear, .black.opacity(0.55)],
+                           center: .center, startRadius: 260, endRadius: 620)
         }
         .ignoresSafeArea()
     }
 
     private var header: some View {
         ZStack {
-            Text("J.A.R.V.I.S")
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.92)).tracking(6)
+            VStack(spacing: 3) {
+                Text("J.A.R.V.I.S")
+                    .font(.system(size: 17, weight: .light, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.95)).tracking(9)
+                Text("PERSONAL INTELLIGENCE SYSTEM")
+                    .font(.system(size: 7, weight: .medium, design: .monospaced))
+                    .foregroundStyle(cyan.opacity(0.5)).tracking(3.5)
+            }
             HStack(spacing: 2) {
                 Spacer()
                 headerButton(voiceReply ? "speaker.wave.2" : "speaker.slash") {
@@ -169,15 +188,16 @@ struct ContentView: View {
                 headerButton("gearshape") { showSettings = true }
             }
         }
-        .padding(.top, 6)
+        .padding(.top, 8)
     }
 
     private func headerButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .regular))
-                .foregroundStyle(.white.opacity(0.5))
+                .foregroundStyle(cyan.opacity(0.65))
                 .frame(width: 38, height: 38)
+                .background(Circle().stroke(cyan.opacity(0.22), lineWidth: 0.5).frame(width: 32, height: 32))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -195,16 +215,23 @@ struct ContentView: View {
                 hudDivider
                 hudCell("MODE", priceCheckMode == "external" ? "打开软件查" : "内部查")
             }
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.04)))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(cyan.opacity(0.18), lineWidth: 0.5))
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 4).fill(.white.opacity(0.03)))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(cyan.opacity(0.22), lineWidth: 0.5))
+            .overlay(alignment: .topLeading) { hudTick }
+            .overlay(alignment: .topTrailing) { hudTick }
+            .overlay(alignment: .bottomLeading) { hudTick }
+            .overlay(alignment: .bottomTrailing) { hudTick }
         }
+    }
+    private var hudTick: some View {
+        Rectangle().fill(cyan.opacity(0.8)).frame(width: 7, height: 1)
     }
     private func hudCell(_ label: String, _ value: String) -> some View {
         VStack(spacing: 2) {
-            Text(label).font(.system(size: 8, weight: .semibold, design: .monospaced))
-                .tracking(2).foregroundStyle(cyan.opacity(0.55))
-            Text(value).font(.system(size: 12, weight: .medium, design: .monospaced))
+            Text(label).font(.system(size: 7, weight: .semibold, design: .monospaced))
+                .tracking(2.5).foregroundStyle(cyan.opacity(0.5))
+            Text(value).font(.system(size: 12, weight: .light, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.88)).lineLimit(1)
         }
         .frame(maxWidth: .infinity)
@@ -241,7 +268,7 @@ struct ContentView: View {
                 Spacer()
                 VStack(alignment: .trailing, spacing: 14) {
                     sideData("状态", stateLabel)
-                    sideData("上次比价", lastPriceKeyword.isEmpty ? "—" : lastPriceKeyword)
+                    sideData("上次比价", lastPriceKeyword.isEmpty ? "—" : String(lastPriceKeyword.prefix(6)))
                     sideData("话题", lastTopic.isEmpty ? "—" : String(lastTopic.prefix(6)))
                 }
             }
@@ -249,18 +276,22 @@ struct ContentView: View {
             Button { orbTapped() } label: {
                 HoloOrb(listening: speech.isListening, speaking: speaker.isSpeaking, thinking: thinking,
                         level: CGFloat(speech.level), cyan: cyan)
-                    .frame(width: 252, height: 252)
+                    .frame(width: 272, height: 272)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(speech.isListening ? "正在听，点一下暂停" : "点圆环说话")
         }
     }
     private func sideData(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(label).font(.system(size: 8, weight: .semibold, design: .monospaced))
-                .tracking(1.5).foregroundStyle(cyan.opacity(0.5))
-            Text(value).font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Rectangle().fill(cyan.opacity(0.55)).frame(width: 10, height: 0.5)
+                Text(label).font(.system(size: 7, weight: .semibold, design: .monospaced))
+                    .tracking(1.8).foregroundStyle(cyan.opacity(0.55))
+            }
+            Text(value).font(.system(size: 11, weight: .light, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.82)).lineLimit(1)
+                .padding(.leading, 14)
         }
     }
 
@@ -330,14 +361,19 @@ struct ContentView: View {
 
     private var stateLine: some View {
         HStack(spacing: 9) {
-            Circle().fill(stateColor).frame(width: 6, height: 6)
+            Rectangle().fill(cyan.opacity(0.35)).frame(width: 26, height: 0.5)
+            Circle().fill(stateColor).frame(width: 5, height: 5)
                 .shadow(color: stateColor, radius: statePulsing ? 7 : 2)
                 .opacity(statePulsing ? 1 : 0.8)
             Text(stateLabel)
-                .font(.system(size: 14, weight: .medium))
-                .tracking(5)
+                .font(.system(size: 13, weight: .light, design: .monospaced))
+                .tracking(6)
                 .foregroundStyle(stateColor)
+            Rectangle().fill(cyan.opacity(0.35)).frame(width: 26, height: 0.5)
         }
+        .padding(.horizontal, 14).padding(.vertical, 7)
+        .background(Capsule().fill(.white.opacity(0.03)))
+        .overlay(Capsule().stroke(cyan.opacity(0.20), lineWidth: 0.5))
         .animation(.easeInOut(duration: 0.3), value: stateLabel)
     }
 
@@ -356,7 +392,11 @@ struct ContentView: View {
     /// 长答复上下滑着看全。主界面仍无按钮无打字框。
     private var latestExchange: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Rectangle().fill(cyan.opacity(0.25)).frame(height: 0.5)
+            HStack(spacing: 6) {
+                Rectangle().fill(cyan.opacity(0.7)).frame(width: 18, height: 1)
+                Text("LOG").font(.system(size: 7, weight: .semibold, design: .monospaced)).tracking(3).foregroundStyle(cyan.opacity(0.55))
+                Rectangle().fill(cyan.opacity(0.18)).frame(height: 0.5)
+            }
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -383,6 +423,7 @@ struct ContentView: View {
                         }
                     }
                     .padding(.vertical, 12)
+                    .padding(.horizontal, 14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .onChange(of: lines.count) { _, _ in
@@ -392,6 +433,8 @@ struct ContentView: View {
                 }
             }
         }
+        .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.025)))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(cyan.opacity(0.14), lineWidth: 0.5))
         .frame(maxHeight: .infinity)
     }
 
@@ -581,9 +624,22 @@ struct ContentView: View {
                 }
                 .listRowBackground(Color.white.opacity(0.05))
                 Section {
+                    HStack {
+                        Text("操控组件 JarvisRunner").font(.subheadline)
+                        Spacer()
+                        Text(runnerStatus).font(.footnote).foregroundStyle(.white.opacity(0.6))
+                    }
+                    Button("检查操控组件是否在线") { checkRunner() }
+                    Text("操控组件是单独的测试通道程序（看屏幕、点按、打字），要占一个免费签名名额，配对和回环没走完之前贾维斯还不能控制屏幕，这里只如实显示连没连上，不假装能控。付款、Face ID、验证码永远本人确认。")
+                        .font(.footnote).foregroundStyle(.white.opacity(0.55))
+                } header: {
+                    Text("控制屏幕（操控组件）").foregroundStyle(cyan).font(.caption.weight(.semibold)).tracking(2)
+                }
+                .listRowBackground(Color.white.opacity(0.05))
+                Section {
                     Text("能干的都在：聊天问答、查天气、内部比价、查新闻搜索、提醒备忘、记住偏好、打开软件、微信复制打开、导航、打电话发短信先确认、运行快捷指令、状态汇报。主界面只留圆环和对话，功能没丢。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
-                    Text("贾维斯 0.7 · 脑子 DeepSeek-V4-Pro 正式版 · 付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
+                    Text("贾维斯 0.8 · 脑子 DeepSeek-V4-Pro 正式版 · 付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
                 }
                 .listRowBackground(Color.white.opacity(0.05))
@@ -607,6 +663,17 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+
+    /// 只探活：问本机操控组件在不在，不发任何点按/打字指令。
+    private func checkRunner() {
+        guard runnerStatus != "检查中…" else { return }
+        runnerStatus = "检查中…"
+        Task { @MainActor in
+            let ok = await RunnerClient.ping()
+            runnerStatus = ok ? "在线" : "未连接"
+        }
     }
 
     // MARK: - 聆听调度
@@ -1041,18 +1108,16 @@ private final class OnceGate: @unchecked Sendable {
     }
 }
 
-/// 钢铁侠式圆环：多层同心环 + 刻度 + 反向慢转的弧段 + 发光核心，
-/// 像电影里贾维斯的全息界面；周围界面保持干净，不堆按钮文字。
-/// 听话时核心随音量涨缩，思考/汇报时呼吸，状态一眼看清。
+/// 电影级 3D 全息核心（0.8 大厂级重做）：
+/// 纵深分五层——背后辉光、刻度/分段弧环、倾斜的陀螺轨道环（椭圆透视+卫星点）、
+/// 声波柱环、立体球核（偏心高光+边缘暗部+轮廓光）。各层不同转速/方向，
+/// 听话时声波柱和球核随音量涨，思考/汇报呼吸。纯 SwiftUI 绘制，无图片素材。
 struct HoloOrb: View {
     let listening: Bool
     let speaking: Bool
     let thinking: Bool
     let level: CGFloat
     let cyan: Color
-    @State private var spin = false
-    @State private var spinBack = false
-    @State private var breathe = false
 
     private var glow: Color {
         thinking ? Color(red: 0.65, green: 0.95, blue: 1.0) : cyan
@@ -1060,73 +1125,222 @@ struct HoloOrb: View {
     private var active: Bool { listening || speaking || thinking }
 
     var body: some View {
-        GeometryReader { geo in
-            let s = min(geo.size.width, geo.size.height)
-            ZStack {
-                // 背后柔光，忙时更亮
-                Circle().fill(glow.opacity(active ? 0.22 : 0.12))
-                    .blur(radius: s * 0.16)
-                    .scaleEffect(breathe ? 1.07 : 0.94)
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            GeometryReader { geo in
+                let s = min(geo.size.width, geo.size.height)
+                let breathe = 0.5 + 0.5 * sin(t * 2.4)
+                ZStack {
+                    // ① 背后辉光：纵深最远层，忙时更亮
+                    Circle().fill(glow.opacity(active ? 0.20 : 0.11))
+                        .blur(radius: s * 0.17)
+                        .scaleEffect(0.94 + breathe * 0.10)
+                    Circle().fill(glow.opacity(0.10))
+                        .frame(width: s * 0.72, height: s * 0.72)
+                        .blur(radius: s * 0.10)
 
-                // 最外发丝圈
-                Circle().stroke(glow.opacity(0.22), lineWidth: 1)
+                    // ② 最外发丝圈 + 四个方位刻度数字（装饰细节）
+                    Circle().stroke(glow.opacity(0.20), lineWidth: 0.5)
+                    ForEach(0..<4, id: \.self) { i in
+                        Text(["000", "090", "180", "270"][i])
+                            .font(.system(size: 7, weight: .medium, design: .monospaced))
+                            .tracking(1)
+                            .foregroundStyle(glow.opacity(0.45))
+                            .offset(y: -(s / 2 - 1))
+                            .rotationEffect(.degrees(Double(i) * 90))
+                    }
 
-                // 刻度环：60 格，长短交替，极慢反转
-                ForEach(0..<60, id: \.self) { i in
-                    Rectangle()
-                        .fill(glow.opacity(i % 5 == 0 ? 0.8 : 0.30))
-                        .frame(width: i % 5 == 0 ? 2 : 1,
-                               height: i % 5 == 0 ? s * 0.045 : s * 0.024)
-                        .offset(y: -(s / 2 - s * 0.032))
-                        .rotationEffect(.degrees(Double(i) * 6))
-                }
-                .rotationEffect(.degrees(spinBack ? -360 : 0))
+                    // ③ 刻度环：120 格细密刻度，长短交替，极慢反转
+                    ForEach(0..<120, id: \.self) { i in
+                        Rectangle()
+                            .fill(glow.opacity(i % 10 == 0 ? 0.85 : (i % 5 == 0 ? 0.45 : 0.18)))
+                            .frame(width: i % 10 == 0 ? 1.6 : 0.8,
+                                   height: i % 10 == 0 ? s * 0.040 : s * 0.020)
+                            .offset(y: -(s / 2 - s * 0.040))
+                            .rotationEffect(.degrees(Double(i) * 3))
+                    }
+                    .rotationEffect(.degrees(-t * 3))
 
-                // 三段主亮弧，慢转
-                ForEach(0..<3, id: \.self) { i in
-                    Circle().trim(from: 0, to: 0.20)
-                        .stroke(glow, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(Double(i) * 120 + (spin ? 360 : 0)))
-                        .shadow(color: glow, radius: 9)
-                        .padding(s * 0.075)
-                }
+                    // ④ 三段主亮弧（粗细渐变感：主弧+伴随细弧），慢转带辉光
+                    ForEach(0..<3, id: \.self) { i in
+                        Circle().trim(from: 0, to: 0.19)
+                            .stroke(glow, style: StrokeStyle(lineWidth: 3.2, lineCap: .round))
+                            .rotationEffect(.degrees(Double(i) * 120 + t * 9))
+                            .shadow(color: glow, radius: 10)
+                            .padding(s * 0.082)
+                        Circle().trim(from: 0, to: 0.13)
+                            .stroke(glow.opacity(0.45), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+                            .rotationEffect(.degrees(Double(i) * 120 + 26 + t * 9))
+                            .padding(s * 0.082)
+                    }
 
-                // 分段虚线环，反转
-                Circle().stroke(glow.opacity(0.40),
-                                style: StrokeStyle(lineWidth: s * 0.018, dash: [s * 0.05, s * 0.028]))
-                    .padding(s * 0.135)
-                    .rotationEffect(.degrees(spinBack ? -360 : 0))
+                    // ⑤ 分段虚线环 + 数据点环，反向转
+                    Circle().stroke(glow.opacity(0.38),
+                                    style: StrokeStyle(lineWidth: s * 0.016, dash: [s * 0.045, s * 0.026]))
+                        .padding(s * 0.145)
+                        .rotationEffect(.degrees(-t * 6))
+                    Circle().stroke(glow.opacity(0.55),
+                                    style: StrokeStyle(lineWidth: 2.4, lineCap: .round, dash: [0.1, s * 0.052]))
+                        .padding(s * 0.185)
+                        .rotationEffect(.degrees(t * 5))
 
-                // 内圈发丝线 + 两段内弧
-                Circle().stroke(glow.opacity(0.35), lineWidth: 1).padding(s * 0.20)
-                ForEach(0..<2, id: \.self) { i in
-                    Circle().trim(from: 0, to: 0.28)
-                        .stroke(glow.opacity(0.75), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(.degrees(Double(i) * 180 + (spin ? -360 : 0)))
-                        .shadow(color: glow, radius: 6)
-                        .padding(s * 0.20)
-                }
+                    // ⑥ 3D 陀螺轨道环：椭圆透视倾斜摆动，带卫星光点绕行
+                    orbitalRing(s: s, t: t, tilt: 24, speed: 0.55, opacity: 0.55, dash: false)
+                    orbitalRing(s: s, t: t, tilt: -38, speed: -0.42, opacity: 0.38, dash: true)
+                    orbitalRing(s: s, t: t, tilt: 68, speed: 0.30, opacity: 0.26, dash: false)
 
-                // 核心外环
-                Circle().stroke(glow.opacity(0.55), lineWidth: 1.5).padding(s * 0.27)
-                    .shadow(color: glow.opacity(0.7), radius: 6)
+                    // ⑦ 声波柱环：48 根细柱，听话随音量起伏，平时微呼吸
+                    ForEach(0..<48, id: \.self) { i in
+                        let wave = 0.5 + 0.5 * sin(t * 3.2 + Double(i) * 0.65)
+                        let h = s * (0.016 + (listening ? Double(level) * 0.055 * wave
+                                              : (active ? 0.014 * wave : 0.006 * wave)))
+                        Capsule().fill(glow.opacity(listening ? 0.9 : 0.45))
+                            .frame(width: 1.6, height: CGFloat(h))
+                            .offset(y: -(s * 0.285))
+                            .rotationEffect(.degrees(Double(i) * 7.5))
+                    }
 
-                // 发光核心：听话随音量涨，汇报/思考呼吸
-                Circle()
-                    .fill(RadialGradient(colors: [.white, glow, glow.opacity(0.10)],
-                                         center: .center, startRadius: 2, endRadius: s * 0.25))
+                    // ⑧ 内圈发丝线 + 两段内弧
+                    Circle().stroke(glow.opacity(0.32), lineWidth: 0.5).padding(s * 0.225)
+                    ForEach(0..<2, id: \.self) { i in
+                        Circle().trim(from: 0, to: 0.26)
+                            .stroke(glow.opacity(0.8), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .rotationEffect(.degrees(Double(i) * 180 - t * 14))
+                            .shadow(color: glow, radius: 6)
+                            .padding(s * 0.225)
+                    }
+
+                    // ⑨ 立体球核：偏心高光 + 边缘暗部 + 轮廓光 + 高光点
+                    ZStack {
+                        Circle()
+                            .fill(RadialGradient(colors: [.white, glow, glow.opacity(0.55),
+                                                          Color(red: 0.0, green: 0.18, blue: 0.38)],
+                                                 center: UnitPoint(x: 0.36, y: 0.30),
+                                                 startRadius: 2, endRadius: s * 0.24))
+                        Circle()
+                            .fill(RadialGradient(colors: [.clear, .black.opacity(0.38)],
+                                                 center: UnitPoint(x: 0.42, y: 0.38),
+                                                 startRadius: s * 0.10, endRadius: s * 0.21))
+                        Circle().trim(from: 0.55, to: 0.92)
+                            .stroke(.white.opacity(0.75), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                            .blur(radius: 0.6)
+                        Circle().fill(.white.opacity(0.95))
+                            .frame(width: s * 0.045, height: s * 0.045)
+                            .blur(radius: 2)
+                            .offset(x: -s * 0.075, y: -s * 0.085)
+                        Circle().stroke(glow.opacity(0.65), lineWidth: 1)
+                    }
                     .frame(width: s * 0.40, height: s * 0.40)
-                    .scaleEffect(1 + (listening ? level * 0.38
-                                      : (active && breathe ? 0.08 : 0)))
-                    .shadow(color: glow, radius: listening ? 38 : 22)
+                    .scaleEffect(1 + (listening ? level * 0.30
+                                      : (active ? CGFloat(breathe) * 0.055 : 0)))
+                    .shadow(color: glow, radius: listening ? 42 : 26)
+                    .shadow(color: .black.opacity(0.6), radius: 14, y: 8)
+
+                    // ⑩ 核心下方微型数据字（装饰）
+                    Text(thinking ? "CORE · THINKING" : (listening ? "CORE · LISTENING" : "CORE · ONLINE"))
+                        .font(.system(size: 7, weight: .semibold, design: .monospaced))
+                        .tracking(3)
+                        .foregroundStyle(glow.opacity(0.55))
+                        .offset(y: s * 0.335)
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
         }
         .animation(.easeOut(duration: 0.12), value: level)
-        .onAppear {
-            withAnimation(.linear(duration: 36).repeatForever(autoreverses: false)) { spin = true }
-            withAnimation(.linear(duration: 60).repeatForever(autoreverses: false)) { spinBack = true }
-            withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) { breathe = true }
+    }
+
+    /// 一条倾斜轨道环：圆压成椭圆模拟透视，倾角随时间摆动，卫星点沿椭圆绕行。
+    private func orbitalRing(s: CGFloat, t: Double, tilt: Double,
+                             speed: Double, opacity: Double, dash: Bool) -> some View {
+        let wobble = sin(t * 0.35 + tilt) * 9
+        let a = t * speed
+        let rx = s * 0.44, ry = s * 0.44 * 0.34
+        return ZStack {
+            Circle()
+                .stroke(glow.opacity(opacity),
+                        style: StrokeStyle(lineWidth: 1.1,
+                                           dash: dash ? [5, 4] : []))
+                .frame(width: rx * 2, height: ry * 2)
+                .shadow(color: glow.opacity(0.6), radius: 4)
+            // 卫星光点（前半圈亮、后半圈暗，造纵深）
+            Circle().fill(.white)
+                .frame(width: 4.5, height: 4.5)
+                .shadow(color: glow, radius: 7)
+                .opacity(sin(a) > 0 ? 1 : 0.35)
+                .offset(x: CGFloat(cos(a)) * rx, y: CGFloat(sin(a)) * ry)
+            Circle().fill(glow)
+                .frame(width: 3, height: 3)
+                .shadow(color: glow, radius: 5)
+                .opacity(sin(a + .pi) > 0 ? 0.9 : 0.3)
+                .offset(x: CGFloat(cos(a + .pi)) * rx, y: CGFloat(sin(a + .pi)) * ry)
+        }
+        .rotationEffect(.degrees(tilt + wobble))
+    }
+}
+
+/// 深邃背景粒子：90 颗星尘缓慢上漂，大小/明暗不一，偶有十字微光。
+/// 确定性伪随机（种子固定），不闪烁、不耗电刷屏，20fps 足够。
+struct ParticleField: View {
+    let cyan: Color
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { ctx in
+            Canvas { context, size in
+                let t = ctx.date.timeIntervalSinceReferenceDate
+                for i in 0..<90 {
+                    // 固定种子哈希出位置/速度/大小
+                    let h1 = fract(sin(Double(i) * 127.1) * 43758.5453)
+                    let h2 = fract(sin(Double(i) * 311.7) * 12543.1234)
+                    let h3 = fract(sin(Double(i) * 74.7) * 9876.5432)
+                    let speed = 4 + h3 * 10                    // 每秒上漂像素
+                    let x = h1 * size.width + sin(t * 0.25 + Double(i)) * 6
+                    var y = (h2 * size.height - t * speed)
+                        .truncatingRemainder(dividingBy: size.height)
+                    if y < 0 { y += size.height }
+                    let r = 0.6 + h3 * 1.7
+                    let twinkle = 0.55 + 0.45 * sin(t * (0.8 + h2) + Double(i) * 1.7)
+                    let alpha = (0.10 + h3 * 0.38) * twinkle
+                    let rect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
+                    context.fill(Path(ellipseIn: rect),
+                                 with: .color(cyan.opacity(alpha)))
+                    if i % 17 == 0 {   // 偶有十字微光，装饰细节
+                        var cross = Path()
+                        cross.move(to: CGPoint(x: x - r * 4, y: y))
+                        cross.addLine(to: CGPoint(x: x + r * 4, y: y))
+                        cross.move(to: CGPoint(x: x, y: y - r * 4))
+                        cross.addLine(to: CGPoint(x: x, y: y + r * 4))
+                        context.stroke(cross, with: .color(cyan.opacity(alpha * 0.7)),
+                                       lineWidth: 0.5)
+                    }
+                }
+            }
+        }
+    }
+    private func fract(_ v: Double) -> Double { v - floor(v) }
+}
+
+/// 四角取景框细线 + 角点，电影 HUD 的收边装饰。
+struct CornerBrackets: View {
+    let cyan: Color
+    var body: some View {
+        GeometryReader { geo in
+            let inset: CGFloat = 12, len: CGFloat = 24
+            let w = geo.size.width, h = geo.size.height
+            Path { path in
+                // 左上 / 右上 / 左下 / 右下
+                path.move(to: CGPoint(x: inset, y: inset + len))
+                path.addLine(to: CGPoint(x: inset, y: inset))
+                path.addLine(to: CGPoint(x: inset + len, y: inset))
+                path.move(to: CGPoint(x: w - inset - len, y: inset))
+                path.addLine(to: CGPoint(x: w - inset, y: inset))
+                path.addLine(to: CGPoint(x: w - inset, y: inset + len))
+                path.move(to: CGPoint(x: inset, y: h - inset - len))
+                path.addLine(to: CGPoint(x: inset, y: h - inset))
+                path.addLine(to: CGPoint(x: inset + len, y: h - inset))
+                path.move(to: CGPoint(x: w - inset - len, y: h - inset))
+                path.addLine(to: CGPoint(x: w - inset, y: h - inset))
+                path.addLine(to: CGPoint(x: w - inset, y: h - inset - len))
+            }
+            .stroke(cyan.opacity(0.38), lineWidth: 1)
         }
     }
 }
