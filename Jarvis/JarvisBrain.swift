@@ -4,18 +4,9 @@ import Foundation
 /// 管家式回复，称呼先生。不内置密钥，默认不联网不花钱。
 struct JarvisBrain {
 
+    /// 只在他主动打招呼时回一句；打开软件不问候（ContentView 已取消上线播报）。
     static func greeting() -> String {
-        let hour = Calendar.current.component(.hour, from: Date())
-        let part: String
-        switch hour {
-        case 5..<9: part = "早上好"
-        case 9..<12: part = "上午好"
-        case 12..<14: part = "中午好"
-        case 14..<18: part = "下午好"
-        case 18..<23: part = "晚上好"
-        default: part = "夜深了"
-        }
-        return "\(part)，小谢先生。贾维斯已上线，系统运行正常。您说，我来办。"
+        "先生，我在。您说。"
     }
 
     static func statusReport() -> String {
@@ -173,7 +164,7 @@ struct JarvisBrain {
         return .replyOnly("__UNKNOWN__")
     }
 
-    static let unknownReply = "先生，这句我还没听懂。您可以说：打开微信、帮我比价耳机、导航去机场、提醒我买牛奶、今天天气怎么样。"
+    static let unknownReply = "先生，这句我没听清，您再说一遍。"
 
     /// 微信发消息解析。认这几种说法：
     /// 「给小伟发微信说我到了」「给小伟发个微信：我到了」

@@ -9,26 +9,23 @@ struct ChatLine: Identifiable {
     let text: String
 }
 
-/// 钢铁侠式界面：深空底、蓝光全息圆环、管家播报。表面简单，点圆环说话。
+/// 极简界面：只留圆环、状态、最近一问一答。纯语音，没有快捷按钮、没有打字框；
+/// 打开软件不问候，直接听，问什么答什么。
 ///
 /// 状态机规矩（防抢听/防卡死）：
 /// - thinking 期间（查天气/比价/新闻/搜索/大模型/状态汇报）绝不恢复聆听，
 ///   中间句「正在查」用 keepThinking 播报，说完也不听；
-/// - 设置页打开、确认弹窗出现、打字聚焦时暂停连续听，关掉/失焦后恢复；
+/// - 设置页打开、确认弹窗出现时暂停连续听，关掉后恢复；
 /// - 连续空识别 3 次或识别报错就停连续听并提示，点圆环继续，不无限重启；
 /// - workToken 代次号：新指令/点圆环打断/说退下都会让旧异步任务作废，
 ///   旧结果不播报、不跳转；查价方式开关：内部自己查（默认）查完播报不跳外部，
-///   打开手机软件查才跳京东（淘宝/拼多多按钮切换）；搜索/新闻始终内部查完播报。
+///   打开手机软件查才跳京东（回来说「打开淘宝」语音切换）；搜索/新闻始终内部查。
 struct ContentView: View {
     @StateObject private var speech = SpeechRecognizer()
     @StateObject private var speaker = Speaker()
     @State private var lines: [ChatLine] = []
-    @State private var draft = ""
     @State private var pending: JarvisAction?
     @State private var showSettings = false
-    @State private var priceKeyword = ""
-    @State private var selectedSite: PriceSites = .jd
-    @State private var greeted = false
     @State private var awaitingProduct = false
     @AppStorage("lastPriceKeyword") private var lastPriceKeyword = ""
     @AppStorage("jarvisMemory") private var jarvisMemory = ""   // 记住的偏好，本地存
@@ -41,7 +38,7 @@ struct ContentView: View {
     @AppStorage("voiceReply") private var voiceReply = true
     @AppStorage("continuousMode") private var continuousMode = true
     /// 查价方式开关：internal=内部自己查完播报（默认，不跳外部）；
-    /// external=打开手机软件查（跳京东搜索，淘宝/拼多多按钮切换）
+    /// external=打开手机软件查（跳京东搜索，回来说「打开淘宝/拼多多」语音切换）
     @AppStorage("priceCheckMode") private var priceCheckMode = "internal"
     @State private var continuousActive = true   // 本次打开的连续听开关，说「退下」关
     @State private var modelKey = ""
@@ -51,14 +48,11 @@ struct ContentView: View {
     @State private var deferredWork: DispatchWorkItem?   // 语音关时的延迟跳转/回调，可取消
     @State private var speechDone: (() -> Void)?         // 当前播报说完要做的事（比价跳转等）
     @State private var thinking = false                  // 异步查询中，期间不听
-    @State private var thinkingText = ""                 // 思考中文案，状态药丸下显示
+    @State private var thinkingText = ""                 // 思考中文案，状态行下显示
     @State private var notice: String?                   // 暂停提示（没听清/识别出错）
     @State private var emptyCount = 0                    // 连续空识别次数
     @State private var workToken = 0                     // 任务代次号，旧任务结果作废
-    @FocusState private var focus: Field?
     @Environment(\.scenePhase) private var scenePhase
-
-    private enum Field: Hashable { case draft, price }
 
     private let cyan = Color(red: 0.35, green: 0.85, blue: 1.0)
     private let deepBlue = Color(red: 0.02, green: 0.06, blue: 0.14)
@@ -66,26 +60,23 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             background
-            VStack(spacing: 8) {
+            VStack(spacing: 0) {
                 header
+                Spacer(minLength: 10)
                 orbSection
-                StatusPill(label: stateLabel, color: stateColor, pulsing: statePulsing)
-                if focus == nil { statusDetail }
-                chatList
-                if !priceKeyword.isEmpty { priceBar }
-                if focus == nil { quickChips }
-                inputBar
+                stateLine.padding(.top, 30)
+                statusDetail.padding(.top, 12)
+                Spacer(minLength: 10)
+                latestExchange
+                bottomHint.padding(.top, 16)
             }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 26)
+            .padding(.bottom, 14)
         }
         .preferredColorScheme(.dark)
         .onAppear {
             normalizeModelConfig()
-            if !greeted {
-                greeted = true
-                reply(JarvisBrain.greeting())   // 说完自动继续听（连续对话）
-            }
+            scheduleResume(delay: 0.4)   // 不问候，打开直接听，问什么答什么
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -109,10 +100,6 @@ struct ContentView: View {
         // 确认弹窗出现暂停听，关闭恢复
         .onChange(of: pending == nil) { _, isNil in
             if isNil { scheduleResume(delay: 0.5) } else { pauseListening() }
-        }
-        // 打字聚焦暂停听，失焦恢复
-        .onChange(of: focus) { _, field in
-            if field != nil { pauseListening() } else { scheduleResume(delay: 0.5) }
         }
         // 识别报错（没权限/麦克风失败等没交付空串的路径）停连续听并提示
         .onChange(of: speech.errorText) { _, err in
@@ -154,40 +141,42 @@ struct ContentView: View {
 
     private var background: some View {
         ZStack {
-            LinearGradient(colors: [deepBlue, .black, Color(red: 0.0, green: 0.10, blue: 0.20)],
+            LinearGradient(colors: [Color(red: 0.01, green: 0.03, blue: 0.07), .black],
                            startPoint: .top, endPoint: .bottom)
-            // 圆环背后的光晕
-            Circle().fill(cyan.opacity(0.10)).frame(width: 420, height: 420)
-                .blur(radius: 90).offset(y: -170)
-            // HUD 四角标
-            HudCorners(color: cyan.opacity(0.30))
+            // 圆环背后的柔光 + 同心发丝圈，克制不堆元素
+            Circle().fill(cyan.opacity(0.13)).frame(width: 460, height: 460)
+                .blur(radius: 110).offset(y: -120)
+            ForEach([360, 540, 720], id: \.self) { d in
+                Circle().stroke(cyan.opacity(0.05), lineWidth: 1)
+                    .frame(width: CGFloat(d), height: CGFloat(d)).offset(y: -120)
+            }
         }
         .ignoresSafeArea()
     }
 
     private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("J.A.R.V.I.S").font(.system(size: 17, weight: .bold, design: .rounded))
-                    .foregroundStyle(cyan).tracking(4)
-                Text("贾维斯 · 智能管家").font(.caption2).foregroundStyle(.white.opacity(0.45)).tracking(2)
+        ZStack {
+            Text("J.A.R.V.I.S")
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.92)).tracking(6)
+            HStack(spacing: 2) {
+                Spacer()
+                headerButton(voiceReply ? "speaker.wave.2" : "speaker.slash") {
+                    voiceReply.toggle()
+                }
+                headerButton("gearshape") { showSettings = true }
             }
-            Spacer()
-            headerButton(voiceReply ? "speaker.wave.2.fill" : "speaker.slash.fill") {
-                voiceReply.toggle()
-            }
-            headerButton("gearshape") { showSettings = true }
         }
-        .padding(.top, 4)
+        .padding(.top, 6)
     }
 
     private func headerButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(cyan)
-                .frame(width: 36, height: 36)
-                .background(Circle().stroke(cyan.opacity(0.45), lineWidth: 1))
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(.white.opacity(0.5))
+                .frame(width: 38, height: 38)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -196,10 +185,9 @@ struct ContentView: View {
         Button { orbTapped() } label: {
             HoloOrb(listening: speech.isListening, speaking: speaker.isSpeaking, thinking: thinking,
                     level: CGFloat(speech.level), cyan: cyan)
-                .frame(width: focus == nil ? 196 : 88, height: focus == nil ? 196 : 88)
+                .frame(width: 292, height: 292)
         }
         .buttonStyle(.plain)
-        .animation(.easeInOut(duration: 0.3), value: focus)
         .accessibilityLabel(speech.isListening ? "正在听，点一下暂停" : "点圆环说话")
     }
 
@@ -222,7 +210,7 @@ struct ContentView: View {
         startListening()
     }
 
-    // 状态药丸：聆听/思考中/汇报中/已暂停/待命，一眼看清，不同亮度
+    // 状态行：聆听/思考中/汇报中/已暂停/待命，一个小圆点加状态字
     private enum JarvisState { case listening, thinking, speaking, paused, standby }
     private var jarvisState: JarvisState {
         if thinking { return .thinking }
@@ -255,150 +243,75 @@ struct ContentView: View {
     private var stateDetail: String {
         switch jarvisState {
         case .listening:
-            return speech.transcript.isEmpty ? "先生，请说…说「退下」我停" : speech.transcript
+            return speech.transcript.isEmpty ? "请说" : speech.transcript
         case .thinking:
-            return thinkingText.isEmpty ? "正在想…" : thinkingText
+            return thinkingText.isEmpty ? "正在想" : thinkingText
         case .speaking:
-            return "点圆环可打断"
+            return ""
         case .paused:
             return notice ?? "点圆环继续"
         case .standby:
-            return continuousMode && continuousActive ? "连续对话中，马上接着听…" : "点圆环说话，或在下面打字"
+            return continuousMode && continuousActive ? "马上接着听" : "点圆环说话"
         }
+    }
+
+    private var stateLine: some View {
+        HStack(spacing: 9) {
+            Circle().fill(stateColor).frame(width: 6, height: 6)
+                .shadow(color: stateColor, radius: statePulsing ? 7 : 2)
+                .opacity(statePulsing ? 1 : 0.8)
+            Text(stateLabel)
+                .font(.system(size: 14, weight: .medium))
+                .tracking(5)
+                .foregroundStyle(stateColor)
+        }
+        .animation(.easeInOut(duration: 0.3), value: stateLabel)
     }
 
     private var statusDetail: some View {
         Text(stateDetail)
             .font(.footnote)
-            .foregroundStyle(jarvisState == .listening ? cyan.opacity(0.9) : .white.opacity(0.6))
+            .foregroundStyle(jarvisState == .listening && !speech.transcript.isEmpty
+                             ? cyan.opacity(0.95) : .white.opacity(0.42))
             .lineLimit(2)
             .multilineTextAlignment(.center)
             .frame(minHeight: 18)
             .animation(.easeInOut(duration: 0.25), value: stateDetail)
     }
 
-    /// 对话区极简细线风：角色小字 + 正文 + 发丝分隔线，不堆大气泡。
-    private var chatList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(lines) { line in
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(line.fromUser ? "您" : "J")
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .foregroundStyle(line.fromUser ? .white.opacity(0.45) : cyan)
-                                .frame(width: 16, alignment: .leading)
-                                .padding(.top, 2)
-                            Text(line.text)
-                                .font(.subheadline)
-                                .foregroundStyle(line.fromUser ? .white.opacity(0.72) : .white.opacity(0.95))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
-                        }
-                        .padding(.vertical, 6)
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(cyan.opacity(line.fromUser ? 0.05 : 0.12)).frame(height: 0.5)
-                        }
-                        .id(line.id)
+    /// 只显示最近一问一答：问的小字淡色，答的白字放大；历史仍在后台供大模型上下文。
+    private var latestExchange: some View {
+        let lastUser = lines.last(where: { $0.fromUser })
+        let lastJarvis = lines.last(where: { !$0.fromUser })
+        return VStack(alignment: .leading, spacing: 10) {
+            Rectangle().fill(.white.opacity(0.09)).frame(height: 0.5)
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let lastUser {
+                        Text(lastUser.text)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                    if let lastJarvis {
+                        Text(lastJarvis.text)
+                            .font(.system(size: 17, weight: .regular))
+                            .lineSpacing(4)
+                            .foregroundStyle(.white.opacity(0.95))
+                            .textSelection(.enabled)
                     }
                 }
-            }
-            .frame(minHeight: 40, maxHeight: .infinity)
-            .layoutPriority(1)
-            .onChange(of: lines.count) { _, _ in
-                if let last = lines.last {
-                    withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .frame(height: 148)
+        .animation(.easeOut(duration: 0.3), value: lines.count)
     }
 
-    /// 比价三家单行紧凑：关键词可改，点哪家开哪家，选中高亮。
-    private var priceBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.caption).foregroundStyle(cyan.opacity(0.8))
-            TextField("比价关键词", text: $priceKeyword)
-                .font(.subheadline)
-                .foregroundStyle(.white)
-                .focused($focus, equals: .price)
-                .submitLabel(.search)
-                .onSubmit { submitPrice() }
-            if !priceKeyword.isEmpty {
-                Button { focus = nil; priceKeyword = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.caption).foregroundStyle(.white.opacity(0.4))
-                }
-                .buttonStyle(.plain)
-            }
-            ForEach(PriceSites.allCases, id: \.self) { site in
-                Button {
-                    // 手动选家优先：取消自动跳转和正在念的简报
-                    workToken += 1
-                    thinking = false
-                    cancelDeferred()
-                    speechDone = nil
-                    speaker.stop()
-                    withAnimation(.spring(duration: 0.3)) { selectedSite = site }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    focus = nil
-                    site.openSearch(priceKeyword.isEmpty ? "耳机" : priceKeyword)
-                } label: {
-                    Text(site.rawValue)
-                        .font(.caption.weight(selectedSite == site ? .bold : .regular))
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .foregroundStyle(selectedSite == site ? .black : cyan)
-                        .background(Capsule()
-                            .fill(selectedSite == site ? cyan : cyan.opacity(0.10))
-                            .overlay(Capsule().stroke(cyan.opacity(0.5), lineWidth: 1)))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(cyan.opacity(0.28), lineWidth: 1)))
-    }
-
-    private func submitPrice() {
-        let kw = priceKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !kw.isEmpty else { return }
-        handle("帮我比价\(kw)")
-    }
-
-    private var quickChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(["打开微信", "帮我比价耳机", "今天天气怎么样", "状态汇报", "提醒我买牛奶", "打开抖音"], id: \.self) { chip in
-                    Button(chip) { handle(chip) }
-                        .font(.caption)
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .foregroundStyle(cyan.opacity(0.9))
-                        .background(Capsule().stroke(cyan.opacity(0.35), lineWidth: 1))
-                }
-            }
-        }
-    }
-
-    private var inputBar: some View {
-        HStack(spacing: 8) {
-            TextField("跟贾维斯说…", text: $draft)
-                .font(.subheadline)
-                .foregroundStyle(.white)
-                .focused($focus, equals: .draft)
-                .submitLabel(.send)
-                .onSubmit { sendDraft() }
-            Button { sendDraft() } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(draft.trimmingCharacters(in: .whitespaces).isEmpty ? cyan.opacity(0.3) : cyan)
-            }
-            .buttonStyle(.plain)
-            .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(cyan.opacity(0.28), lineWidth: 1)))
+    private var bottomHint: some View {
+        Text(speech.isListening ? "说「退下」我停" : "点圆环说话")
+            .font(.caption2)
+            .tracking(2)
+            .foregroundStyle(.white.opacity(0.28))
     }
 
     // MARK: - 大模型配置对齐（修 0.4 真机 bug）
@@ -473,7 +386,7 @@ struct ContentView: View {
                     }
                     .pickerStyle(.segmented)
                     Text(priceCheckMode == "external"
-                         ? "说「帮我比价耳机」，我直接打开京东搜索耳机；回贾维斯点淘宝、拼多多按钮切换看。只打开看价，下单付款您本人确认。"
+                         ? "说「帮我比价耳机」，我直接打开京东搜索耳机；回贾维斯说「打开淘宝」或「打开拼多多」切换看。只打开看价，下单付款您本人确认。"
                          : "说「帮我比价耳机」，我在贾维斯内部查完直接告诉您哪家便宜，不打开京东、淘宝、拼多多，不用来回切软件。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
                 } header: {
@@ -554,7 +467,7 @@ struct ContentView: View {
 
     // MARK: - 聆听调度
 
-    /// 暂停连续听：停聆听 + 取消待恢复。设置/弹窗/打字/切后台都走这里。
+    /// 暂停连续听：停聆听 + 取消待恢复。设置/弹窗/切后台都走这里。
     private func pauseListening() {
         resumeWork?.cancel()
         speech.stop()
@@ -571,19 +484,18 @@ struct ContentView: View {
         guard scenePhase == .active, pending == nil, !showSettings,
               !thinking, !speaker.isSpeaking, !speech.isListening else { return }
         resumeWork?.cancel()
-        focus = nil   // 点圆环说话先收键盘
         notice = nil
         speech.start { text in handleRecognized(text) }
     }
 
-    /// 连续对话：答完自动继续听下一句。思考/播报/弹窗/设置/打字/后台时绝不听，
+    /// 连续对话：答完自动继续听下一句。思考/播报/弹窗/设置/后台时绝不听，
     /// 到点再验一遍守卫。前台才行，后台偷听唤醒苹果不允许。
     private func scheduleResume(delay: TimeInterval) {
         resumeWork?.cancel()
         guard continuousMode, continuousActive else { return }
         let work = DispatchWorkItem {
             guard continuousMode, continuousActive, !thinking, pending == nil,
-                  !showSettings, focus == nil,
+                  !showSettings,
                   !speech.isListening, !speaker.isSpeaking, scenePhase == .active else { return }
             startListening()
         }
@@ -623,13 +535,6 @@ struct ContentView: View {
             }
             return
         }
-        handle(text)
-    }
-
-    private func sendDraft() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        draft = ""
         handle(text)
     }
 
@@ -713,7 +618,7 @@ struct ContentView: View {
         if text.contains("查价方式") || text.contains("比价方式") {
             if text.contains("打开") || text.contains("软件") || text.contains("外部") {
                 priceCheckMode = "external"
-                reply("好的，先生。查价方式已切到打开手机软件查：以后比价我直接打开京东搜索，淘宝、拼多多按钮切换。设置里也能改回来。")
+                reply("好的，先生。查价方式已切到打开手机软件查：以后比价我直接打开京东搜索，回来说「打开淘宝」切换。设置里也能改回来。")
             } else if text.contains("内部") || text.contains("自己查") {
                 priceCheckMode = "internal"
                 reply("好的，先生。查价方式已切回内部自己查：以后比价我在内部查完直接告诉您，不打开外部软件。")
@@ -722,6 +627,18 @@ struct ContentView: View {
                       ? "先生，现在查价方式是打开手机软件查。说「查价方式改回内部查」就能切回去，设置里也有开关。"
                       : "先生，现在查价方式是内部自己查。说「查价方式改成打开软件查」就能切换，设置里也有开关。")
             }
+            return
+        }
+
+        // 比过价后语音切家：「打开淘宝」「去拼多多看看」直接搜上次商品（界面没按钮了）
+        if !lastPriceKeyword.isEmpty,
+           let site = PriceSites.allCases.first(where: { text.contains($0.rawValue) }),
+           ["打开", "去", "看", "搜", "切换"].contains(where: { text.contains($0) }),
+           !text.contains("比价") {
+            let kw = lastPriceKeyword
+            reply("好的，先生，正在打开\(site.rawValue)搜索「\(kw)」。",
+                  speakText: "好的，先生，正在打开\(site.rawValue)。",
+                  onDone: { guard token == workToken else { return }; site.openSearch(kw) })
             return
         }
 
@@ -738,11 +655,10 @@ struct ContentView: View {
             reply(action.confirmText)
         case .priceCompare(let kw):
             lastPriceKeyword = kw
-            withAnimation(.spring(duration: 0.35)) { priceKeyword = kw; selectedSite = .jd }
             if priceCheckMode == "external" {
                 // 打开手机软件查：一句话说完播报就跳京东搜索，不用先生再点；
-                // 回贾维斯后淘宝/拼多多按钮一键切换。播报真结束才跳，新指令可取消
-                reply("好的，先生。按您选的打开软件查，正在打开京东搜索「\(kw)」；看完回贾维斯，点淘宝、拼多多按钮切换。只看价，下单付款您本人确认。",
+                // 回贾维斯后说「打开淘宝/拼多多」语音切换。播报真结束才跳，新指令可取消
+                reply("好的，先生。按您选的打开软件查，正在打开京东搜索「\(kw)」；看完回贾维斯，说「打开淘宝」切换。只看价，下单付款您本人确认。",
                       speakText: "好的，先生，正在打开京东搜索\(kw)。",
                       onDone: {
                           guard token == workToken else { return }
@@ -750,7 +666,7 @@ struct ContentView: View {
                       })
             } else {
                 // 内部自己查（默认）：内部查完直接播报结论，绝不跳京东等外部软件，
-                // 一句话自主完成，不用来回切；明确说「打开京东」或亲手点按钮才打开
+                // 一句话自主完成，不用来回切；明确说「打开京东」才打开
                 thinking = true
                 thinkingText = "正在内部查「\(kw)」的价格…"
                 reply("好的，先生。我在内部查「\(kw)」三家的价格，查完直接告诉您，不打开外部软件。",
@@ -897,11 +813,10 @@ struct ContentView: View {
         }
     }
 
-    /// 主动提醒忙碌守卫：只挡思考/播报/弹窗/设置/打字。
+    /// 主动提醒忙碌守卫：只挡思考/播报/弹窗/设置。
     /// 空闲聆听不挡——reply 播报前会先停聆听，说完自动接着听，提醒照常报。
     private var busyForProactive: Bool {
         thinking || speaker.isSpeaking || pending != nil || showSettings
-            || focus != nil
     }
 
     /// 主动提醒：电量低、待办到点（前台播报，各提醒一次；忙就跳过且不标记已提醒）。
@@ -980,63 +895,9 @@ private final class OnceGate: @unchecked Sendable {
     }
 }
 
-/// 状态药丸：圆点 + 状态字，忙时呼吸闪烁。
-private struct StatusPill: View {
-    let label: String
-    let color: Color
-    let pulsing: Bool
-    @State private var pulse = false
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Circle().fill(color).frame(width: 7, height: 7)
-                .opacity(pulsing ? (pulse ? 1.0 : 0.35) : 0.9)
-                .shadow(color: color, radius: pulsing ? 6 : 2)
-            Text(label)
-                .font(.subheadline.weight(.semibold))
-                .tracking(3)
-                .foregroundStyle(color)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 6)
-        .background(Capsule().fill(color.opacity(0.13))
-            .overlay(Capsule().stroke(color.opacity(0.55), lineWidth: 1)))
-        .animation(.easeInOut(duration: 0.3), value: label)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { pulse = true }
-        }
-    }
-}
-
-/// HUD 四角标：屏幕四角的 L 形细线。
-private struct HudCorners: View {
-    let color: Color
-
-    var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width, h = geo.size.height
-            let inset: CGFloat = 12, len: CGFloat = 22
-            Path { p in
-                p.move(to: CGPoint(x: inset, y: inset + len))
-                p.addLine(to: CGPoint(x: inset, y: inset))
-                p.addLine(to: CGPoint(x: inset + len, y: inset))
-                p.move(to: CGPoint(x: w - inset - len, y: inset))
-                p.addLine(to: CGPoint(x: w - inset, y: inset))
-                p.addLine(to: CGPoint(x: w - inset, y: inset + len))
-                p.move(to: CGPoint(x: inset, y: h - inset - len))
-                p.addLine(to: CGPoint(x: inset, y: h - inset))
-                p.addLine(to: CGPoint(x: inset + len, y: h - inset))
-                p.move(to: CGPoint(x: w - inset - len, y: h - inset))
-                p.addLine(to: CGPoint(x: w - inset, y: h - inset))
-                p.addLine(to: CGPoint(x: w - inset, y: h - inset - len))
-            }
-            .stroke(color, lineWidth: 1.5)
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-/// 蓝光全息圆环：刻度环 + 旋转弧段 + 呼吸光晕，听话时随音量涨缩，
-/// 思考时更亮、汇报时脉动。尺寸自适应，打字时缩小也不变形。
+/// 钢铁侠式圆环：多层同心环 + 刻度 + 反向慢转的弧段 + 发光核心，
+/// 像电影里贾维斯的全息界面；周围界面保持干净，不堆按钮文字。
+/// 听话时核心随音量涨缩，思考/汇报时呼吸，状态一眼看清。
 struct HoloOrb: View {
     let listening: Bool
     let speaking: Bool
@@ -1044,61 +905,82 @@ struct HoloOrb: View {
     let level: CGFloat
     let cyan: Color
     @State private var spin = false
+    @State private var spinBack = false
     @State private var breathe = false
 
     private var glow: Color {
         thinking ? Color(red: 0.65, green: 0.95, blue: 1.0) : cyan
     }
+    private var active: Bool { listening || speaking || thinking }
 
     var body: some View {
         GeometryReader { geo in
             let s = min(geo.size.width, geo.size.height)
             ZStack {
-                Circle().fill(glow.opacity(listening || thinking ? 0.22 : 0.12))
-                    .blur(radius: s * 0.17)
-                    .scaleEffect(breathe ? 1.08 : 0.94)
-                // 外刻度环
-                ForEach(0..<48, id: \.self) { i in
+                // 背后柔光，忙时更亮
+                Circle().fill(glow.opacity(active ? 0.22 : 0.12))
+                    .blur(radius: s * 0.16)
+                    .scaleEffect(breathe ? 1.07 : 0.94)
+
+                // 最外发丝圈
+                Circle().stroke(glow.opacity(0.22), lineWidth: 1)
+
+                // 刻度环：60 格，长短交替，极慢反转
+                ForEach(0..<60, id: \.self) { i in
                     Rectangle()
-                        .fill(glow.opacity(i % 4 == 0 ? 0.75 : 0.32))
-                        .frame(width: 1.5, height: i % 4 == 0 ? s * 0.04 : s * 0.022)
-                        .offset(y: -(s / 2 - s * 0.025))
-                        .rotationEffect(.degrees(Double(i) * 7.5))
+                        .fill(glow.opacity(i % 5 == 0 ? 0.8 : 0.30))
+                        .frame(width: i % 5 == 0 ? 2 : 1,
+                               height: i % 5 == 0 ? s * 0.045 : s * 0.024)
+                        .offset(y: -(s / 2 - s * 0.032))
+                        .rotationEffect(.degrees(Double(i) * 6))
                 }
-                // 中环弧段
+                .rotationEffect(.degrees(spinBack ? -360 : 0))
+
+                // 三段主亮弧，慢转
                 ForEach(0..<3, id: \.self) { i in
-                    Circle().trim(from: 0, to: 0.22)
-                        .stroke(glow, style: StrokeStyle(lineWidth: max(s * 0.026, 2), lineCap: .round))
-                        .rotationEffect(.degrees(Double(i) * 120 + (spin ? -360 : 0)))
-                        .shadow(color: glow, radius: 7)
-                        .padding(s * 0.085)
+                    Circle().trim(from: 0, to: 0.20)
+                        .stroke(glow, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(Double(i) * 120 + (spin ? 360 : 0)))
+                        .shadow(color: glow, radius: 9)
+                        .padding(s * 0.075)
                 }
-                // 内环
-                Circle().stroke(glow.opacity(0.75), lineWidth: 1.5).padding(s * 0.20)
-                    .shadow(color: glow.opacity(0.8), radius: 6)
-                Circle().stroke(glow.opacity(0.3),
-                                style: StrokeStyle(lineWidth: max(s * 0.04, 3), dash: [14, 7]))
-                    .padding(s * 0.26)
-                    .rotationEffect(.degrees(spin ? 360 : 0))
-                // 核心
+
+                // 分段虚线环，反转
+                Circle().stroke(glow.opacity(0.40),
+                                style: StrokeStyle(lineWidth: s * 0.018, dash: [s * 0.05, s * 0.028]))
+                    .padding(s * 0.135)
+                    .rotationEffect(.degrees(spinBack ? -360 : 0))
+
+                // 内圈发丝线 + 两段内弧
+                Circle().stroke(glow.opacity(0.35), lineWidth: 1).padding(s * 0.20)
+                ForEach(0..<2, id: \.self) { i in
+                    Circle().trim(from: 0, to: 0.28)
+                        .stroke(glow.opacity(0.75), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(Double(i) * 180 + (spin ? -360 : 0)))
+                        .shadow(color: glow, radius: 6)
+                        .padding(s * 0.20)
+                }
+
+                // 核心外环
+                Circle().stroke(glow.opacity(0.55), lineWidth: 1.5).padding(s * 0.27)
+                    .shadow(color: glow.opacity(0.7), radius: 6)
+
+                // 发光核心：听话随音量涨，汇报/思考呼吸
                 Circle()
-                    .fill(RadialGradient(colors: [.white, glow, glow.opacity(0.15)],
-                                         center: .center, startRadius: 2, endRadius: s * 0.27))
-                    .frame(width: s * 0.44, height: s * 0.44)
-                    .scaleEffect(1 + (listening ? level * 0.35 : ((speaking || thinking) && breathe ? 0.07 : 0)))
-                    .shadow(color: glow, radius: listening ? 30 : 18)
-                Image(systemName: listening ? "waveform"
-                      : thinking ? "ellipsis"
-                      : speaking ? "speaker.wave.2.fill" : "mic.fill")
-                    .font(.system(size: s * 0.13, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.0, green: 0.15, blue: 0.25))
+                    .fill(RadialGradient(colors: [.white, glow, glow.opacity(0.10)],
+                                         center: .center, startRadius: 2, endRadius: s * 0.25))
+                    .frame(width: s * 0.40, height: s * 0.40)
+                    .scaleEffect(1 + (listening ? level * 0.38
+                                      : (active && breathe ? 0.08 : 0)))
+                    .shadow(color: glow, radius: listening ? 38 : 22)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .animation(.easeOut(duration: 0.12), value: level)
         .onAppear {
-            withAnimation(.linear(duration: 26).repeatForever(autoreverses: false)) { spin = true }
-            withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) { breathe = true }
+            withAnimation(.linear(duration: 36).repeatForever(autoreverses: false)) { spin = true }
+            withAnimation(.linear(duration: 60).repeatForever(autoreverses: false)) { spinBack = true }
+            withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) { breathe = true }
         }
     }
 }
