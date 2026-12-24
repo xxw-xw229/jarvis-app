@@ -399,7 +399,7 @@ struct ModelChannel: Identifiable {
                      note: "已挑您开通里最强的 V4-Pro 正式版作脑子，只填密钥。模型名不用您管：对不上会按 V4-Pro、V4.1-Flash、V4-Flash、GLM-5.2 的顺序自动试，试通了记住。"),
         ModelChannel(id: "ark-doubao", name: "火山方舟 · 豆包",
                      baseURL: "https://ark.cn-beijing.volces.com/api/v3",
-                     model: "doubao-seed-1-6-251015",
+                     model: "doubao-seed-2-2-turbo-261215",
                      note: "同样走方舟免费额度，密钥和上面同一个。模型名对不上也会自动换着试、试通记住。"),
         ModelChannel(id: "zhipu", name: "智谱 GLM",
                      baseURL: "https://open.bigmodel.cn/api/paas/v4",
@@ -505,14 +505,16 @@ struct ModelClient {
                     "deepseek-v3.2", "deepseek-v3.1", "deepseek-chat",
                     "deepseek-v3-2", "deepseek-v3-1"]
         } else if cleanModel.hasPrefix("doubao") {
-            alts = ["doubao-seed-1-6-251015", "doubao-seed-1-6-flash-250715",
+            // 新 ID 排最前，旧 ID 保留兜底
+            alts = ["doubao-seed-2-2-turbo-261215", "doubao-seed-1-6-251015",
+                    "doubao-seed-1-6-flash-250715",
                     "doubao-seed-1-6-250615", "doubao-seed-1-6-thinking-250715"]
         } else {
             alts = []
         }
         var list: [String] = []
-        // 豆包通道保持当前模型优先；DeepSeek/GLM 脑子按上面强弱顺序，当前模型只作兜底补进队尾
-        if cleanModel.hasPrefix("doubao") { list.append(cleanModel) }
+        // 一律按上面强弱顺序试，当前模型只作兜底补进队尾：
+        // 旧版记住的豆包旧 ID 不能抢在新 ID 前面（ep- 接入点已在上面单独返回）
         for alt in alts where !list.contains(alt) { list.append(alt) }
         if !list.contains(cleanModel) { list.append(cleanModel) }
         return list
@@ -564,8 +566,8 @@ struct ModelClient {
                 return 20
             }
             var s = 10
-            if id.contains("seed-1-6") { s = 0 }
-            else if id.contains("seed-2") { s = 2 }
+            if id.contains("seed-2") { s = 0 }
+            else if id.contains("seed-1-6") { s = 2 }
             else if id.contains("seed-1") { s = 4 }
             if id.contains("thinking") { s += 6 }
             return s
