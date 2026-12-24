@@ -1,0 +1,39 @@
+# 贾维斯云编译：照 TikTok 翻译软件的流水线，只出未签名 ipa。
+# 装机仍走免费自签（siboot Custom.ipa 覆盖装，Wi-Fi，7 天续签）。
+workflows:
+  ios-unsigned:
+    name: Jarvis iOS unsigned build
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: 打印 Xcode 版本
+        script: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: 不签名编译
+        script: |
+          set -o pipefail
+          xcodebuild build \
+            -project Jarvis.xcodeproj \
+            -scheme Jarvis \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+      - name: 打包未签名 ipa
+        script: |
+          APP_PATH="build/Build/Products/Release-iphoneos/Jarvis.app"
+          test -d "$APP_PATH"
+          rm -rf Payload Jarvis-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qr Jarvis-unsigned.ipa Payload
+          ls -lh Jarvis-unsigned.ipa
+    artifacts:
+      - Jarvis-unsigned.ipa
