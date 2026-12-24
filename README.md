@@ -307,3 +307,20 @@ Runner 同号，盖章/校验脚本同步）：
 - spike 边界：未云编译、未真机验证前，不说能配对、能挂 DDI、
   能拉起、能控屏。哪一步失败就看设置页原始报错分类修那一步，
   不让用户反复试错。方案与卡点见 `docs/PAIRING-PLAN.md`。
+
+## 1.2（Bonjour 配对修复，2026-12-24）
+
+真机 1.1 配对：广播先报已发布、约 11 秒后 didNotPublish
+NSNetServicesErrorCode=-72000 / ErrorDomain=10，用户打开本地网络仍失败。
+-72000 是 NSNetServicesUnknownError，domain 10 为系统网络层拒绝；
+同类案例均为本地网络门控未放行（声明缺失/授权未落定）。
+核查：1.1 包内 Info.plist 确有 NSBonjourServices 与
+NSLocalNetworkUsageDescription，无需 multicast entitlement
+（NetService 走 mDNSResponder）。可疑点：发布 type 带尾点
+`_remotepairing-pairable-host._tcp.` 与声明无尾点不一致；
+且未先触发本地网络授权弹窗就广播，授权未落定时发布被拒且不重试。
+1.2 修：发布 type 与声明逐字一致；NSBonjourServices 补尾点写法与
+探针类型 `_jarvisprobe._tcp`；配对前先用 NWListener+NWBrowser 探针
+在前台触发授权并等落定；发布被拒自动重试至 5 次（第 3 次起换空
+domain）；配对期间申请后台时间保广播；说明改配对时先关 VPN/Loopback、
+连接时再开。版本 1.2 build 12。未云编译、未真机验证。
