@@ -1,8 +1,9 @@
 import Foundation
 import UIKit
+import EventKit
 
-/// 第一阶段能真做的动作：打开软件、打电话、发短信、跑快捷指令、比价搜索。
-/// 全部走苹果公开的跳转方式，不碰别的软件内部。
+/// 能真做的动作：打开软件、打电话、发短信、快捷指令、比价、导航、提醒、翻译等。
+/// 全部走苹果公开方式，不碰别的软件内部。付款永远本人确认。
 enum JarvisAction {
     case openApp(name: String, url: URL)
     case call(number: String)
@@ -10,21 +11,30 @@ enum JarvisAction {
     case runShortcut(name: String, input: String)
     case priceCompare(keyword: String)
     case webSearch(keyword: String)
+    case navigate(place: String)
+    case weather(city: String)
+    case reminder(title: String)
+    case note(text: String)
+    case translate(text: String)
     case replyOnly(String)
 
     var confirmText: String {
         switch self {
-        case .openApp(let name, _): return "打开\(name)"
-        case .call(let n): return "打电话给 \(n)"
-        case .sms(let n, let b): return "发短信给 \(n)：\(b)"
-        case .runShortcut(let name, _): return "运行快捷指令「\(name)」"
-        case .priceCompare(let k): return "比价搜「\(k)」"
-        case .webSearch(let k): return "搜索「\(k)」"
+        case .openApp(let name, _): return "好的，先生。正在为您打开\(name)。"
+        case .call(let n): return "先生，准备拨打 \(n)，请您确认。"
+        case .sms(let n, let b): return "先生，短信已备好，发给 \(n)：\(b)。请您确认发送。"
+        case .runShortcut(let name, _): return "好的，先生。正在运行快捷指令「\(name)」。"
+        case .priceCompare(let k): return "好的，先生。正在为您比价「\(k)」，京东、淘宝、拼多多三家都在下面，点哪家看哪家。只比价，下单付款由您本人确认。"
+        case .webSearch(let k): return "好的，先生。正在为您搜索「\(k)」。"
+        case .navigate(let p): return "好的，先生。正在为您导航去\(p)。"
+        case .weather(let c): return c.isEmpty ? "好的，先生。正在为您看天气。" : "好的，先生。正在为您看\(c)的天气。"
+        case .reminder(let t): return "好的，先生。已为您记下提醒：\(t)。"
+        case .note(let t): return t.isEmpty ? "好的，先生。正在打开备忘录。" : "好的，先生。备忘内容「\(t)」已复制，正在打开备忘录，粘贴即可保存。"
+        case .translate(let t): return "好的，先生。正在为您翻译「\(t)」。"
         case .replyOnly(let t): return t
         }
     }
 
-    /// 需要本人确认的动作（发送类）。付款永远不在这里自动执行。
     var needsConfirm: Bool {
         switch self {
         case .sms, .call: return true
@@ -33,37 +43,74 @@ enum JarvisAction {
     }
 
     @MainActor
-    func perform() {
-        switch self {
-        case .openApp(_, let url):
-            UIApplication.shared.open(url)
-        case .call(let n):
-            if let url = URL(string: "tel://\(n.filter { $0.isNumber || $0 == "+" })") {
-                UIApplication.shared.open(url)
+    func perform(onFail: @escaping (String) -> Void = { _ in }) {
+        func open(_ url: URL?, fail: String) {
+            guard let url else { onFail(fail); return }
+            UIApplication.shared.open(url) { ok in
+                if !ok { Task { @MainActor in onFail(fail) } }
             }
+        }
+        switch self {
+        case .openApp(let name, let url):
+            open(url, fail: "先生，\(name)没打开成功，可能还没装这个软件。")
+        case .call(let n):
+            open(URL(string: "tel://\(n.filter { $0.isNumber || $0 == "+" })"), fail: "先生，电话没拨出去。")
         case .sms(let n, let body):
             let q = body.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-            if let url = URL(string: "sms:\(n.filter { $0.isNumber || $0 == "+" })&body=\(q)") {
-                UIApplication.shared.open(url)
-            }
+            open(URL(string: "sms:\(n.filter { $0.isNumber || $0 == "+" })&body=\(q)"), fail: "先生，短信没打开。")
         case .runShortcut(let name, let input):
             var c = URLComponents(string: "shortcuts://run-shortcut")!
-            c.queryItems = [
-                URLQueryItem(name: "name", value: name),
-                URLQueryItem(name: "input", value: "text"),
-                URLQueryItem(name: "text", value: input),
-            ]
-            if let url = c.url { UIApplication.shared.open(url) }
-        case .priceCompare(let k):
-            // 先开京东搜索页；淘宝/拼多多入口在界面里并排给，一键切换。
-            if let url = PriceSites.jd.searchURL(k) { UIApplication.shared.open(url) }
+            c.queryItems = [URLQueryItem(name: "name", value: name),
+                            URLQueryItem(name: "input", value: "text"),
+                            URLQueryItem(name: "text", value: input)]
+            open(c.url, fail: "先生，快捷指令「\(name)」没跑起来，看看名字对不对。")
+        case .priceCompare:
+            break
         case .webSearch(let k):
             let q = k.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-            if let url = URL(string: "https://www.baidu.com/s?wd=\(q)") {
-                UIApplication.shared.open(url)
+            open(URL(string: "https://www.baidu.com/s?wd=\(q)"), fail: "先生，搜索没打开。")
+        case .navigate(let p):
+            let q = p.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            if let amap = URL(string: "iosamap://path?sourceApplication=Jarvis&dname=\(q)&dev=0&t=0"),
+               UIApplication.shared.canOpenURL(amap) {
+                open(amap, fail: "先生，导航没打开。")
+            } else {
+                open(URL(string: "https://maps.apple.com/?daddr=\(q)"), fail: "先生，导航没打开。")
             }
+        case .weather(let c):
+            if c.isEmpty, let w = URL(string: "weather://"), UIApplication.shared.canOpenURL(w) {
+                open(w, fail: "先生，天气没打开。")
+            } else {
+                let q = (c.isEmpty ? "天气" : "\(c)天气").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                open(URL(string: "https://www.baidu.com/s?wd=\(q)"), fail: "先生，天气没打开。")
+            }
+        case .reminder(let title):
+            ReminderMaker.create(title: title) { ok in
+                if !ok { onFail("先生，提醒没记上。去设置里允许贾维斯用提醒事项，再试一次。") }
+            }
+        case .note(let t):
+            if !t.isEmpty { UIPasteboard.general.string = t }
+            open(URL(string: "mobilenotes://"), fail: "先生，备忘录没打开。")
+        case .translate(let t):
+            let q = t.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            open(URL(string: "https://translate.google.com/?sl=auto&tl=zh-CN&text=\(q)&op=translate"), fail: "先生，翻译没打开。")
         case .replyOnly:
             break
+        }
+    }
+}
+
+enum ReminderMaker {
+    static func create(title: String, done: @escaping @MainActor (Bool) -> Void) {
+        let store = EKEventStore()
+        store.requestFullAccessToReminders { granted, _ in
+            Task { @MainActor in
+                guard granted, let cal = store.defaultCalendarForNewReminders() else { done(false); return }
+                let r = EKReminder(eventStore: store)
+                r.title = title
+                r.calendar = cal
+                do { try store.save(r, commit: true); done(true) } catch { done(false) }
+            }
         }
     }
 }
@@ -73,6 +120,14 @@ enum PriceSites: String, CaseIterable {
     case taobao = "淘宝"
     case pinduoduo = "拼多多"
 
+    var icon: String {
+        switch self {
+        case .jd: return "cart.fill"
+        case .taobao: return "bag.fill"
+        case .pinduoduo: return "tag.fill"
+        }
+    }
+
     func searchURL(_ keyword: String) -> URL? {
         let q = keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         switch self {
@@ -81,9 +136,13 @@ enum PriceSites: String, CaseIterable {
         case .pinduoduo: return URL(string: "https://mobile.yangkeduo.com/search_result.html?search_key=\(q)")
         }
     }
+
+    @MainActor
+    func openSearch(_ keyword: String) {
+        if let url = searchURL(keyword) { UIApplication.shared.open(url) }
+    }
 }
 
-/// 常用软件跳转表（公开 URL Scheme；装了才跳得过去，跳不过去界面会提示）。
 enum KnownApps {
     static let table: [(names: [String], display: String, url: String)] = [
         (["微信"], "微信", "weixin://"),
@@ -93,13 +152,38 @@ enum KnownApps {
         (["抖音"], "抖音", "snssdk1128://"),
         (["小红书"], "小红书", "xhsdiscover://"),
         (["支付宝"], "支付宝", "alipay://"),
-        (["地图", "高德"], "高德地图", "iosamap://"),
+        (["高德"], "高德地图", "iosamap://"),
+        (["百度地图"], "百度地图", "baidumap://"),
+        (["地图"], "地图", "https://maps.apple.com/"),
         (["相机"], "相机", "camera://"),
         (["设置"], "设置", UIApplication.openSettingsURLString),
+        (["QQ音乐"], "QQ音乐", "qqmusic://"),
+        (["网易云"], "网易云音乐", "orpheus://"),
+        (["音乐"], "音乐", "music://"),
+        (["哔哩哔哩", "B站", "b站"], "哔哩哔哩", "bilibili://"),
+        (["美团"], "美团", "imeituan://"),
+        (["饿了么"], "饿了么", "eleme://"),
+        (["滴滴"], "滴滴出行", "diditaxi://"),
+        (["闲鱼"], "闲鱼", "fleamarket://"),
+        (["微博"], "微博", "sinaweibo://"),
+        (["知乎"], "知乎", "zhihu://"),
+        (["快手"], "快手", "kwai://"),
+        (["QQ"], "QQ", "mqq://"),
+        (["备忘录"], "备忘录", "mobilenotes://"),
+        (["提醒事项", "提醒"], "提醒事项", "x-apple-reminder://"),
+        (["日历"], "日历", "calshow://"),
+        (["时钟", "闹钟"], "时钟", "clock-alarm://"),
+        (["照片", "相册"], "照片", "photos-redirect://"),
+        (["天气"], "天气", "weather://"),
+        (["翻译"], "翻译", "translate://"),
+        (["浏览器", "Safari", "safari"], "浏览器", "https://www.baidu.com"),
+        (["小火箭", "Shadowrocket"], "小火箭", "shadowrocket://"),
+        (["TikTok", "tiktok"], "TikTok", "snssdk1180://"),
     ]
 
     static func match(_ text: String) -> JarvisAction? {
-        for entry in table where entry.names.contains(where: { text.contains($0) }) {
+        let sorted = table.sorted { ($0.names.map(\.count).max() ?? 0) > ($1.names.map(\.count).max() ?? 0) }
+        for entry in sorted where entry.names.contains(where: { text.contains($0) }) {
             if let url = URL(string: entry.url) {
                 return .openApp(name: entry.display, url: url)
             }

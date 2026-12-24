@@ -33,6 +33,8 @@
 	<string>贾维斯听你说话办事，要用麦克风。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>贾维斯把你说的话变成指令，要用语音识别。</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>贾维斯帮你记提醒，要用提醒事项。</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>weixin</string>
@@ -44,6 +46,29 @@
 		<string>alipay</string>
 		<string>iosamap</string>
 		<string>shortcuts</string>
+		<string>weather</string>
+		<string>mobilenotes</string>
+		<string>translate</string>
+		<string>baidumap</string>
+		<string>qqmusic</string>
+		<string>orpheus</string>
+		<string>bilibili</string>
+		<string>imeituan</string>
+		<string>eleme</string>
+		<string>diditaxi</string>
+		<string>fleamarket</string>
+		<string>sinaweibo</string>
+		<string>zhihu</string>
+		<string>kwai</string>
+		<string>mqq</string>
+		<string>x-apple-reminder</string>
+		<string>calshow</string>
+		<string>clock-alarm</string>
+		<string>photos-redirect</string>
+		<string>shadowrocket</string>
+		<string>snssdk1180</string>
+		<string>camera</string>
+		<string>music</string>
 	</array>
 	<key>UILaunchStoryboardName</key>
 	<string></string>
