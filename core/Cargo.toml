@@ -1,0 +1,28 @@
+# 贾维斯核心：我们自己的 Rust 静态库，编进主 App，不占签名名额。
+# idevice 为 MIT 许可证（jkcoxson/idevice），pin 死 commit 防 breaking。
+[package]
+name = "jarvis-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "jarvis_core"
+crate-type = ["staticlib"]
+
+[dependencies]
+# 特性名据 docs.rs latest(0.1.68) 源码核对，与 pin commit 对应关系
+# 未独立证明，云编译报错就照原始日志改。只开需要的，减小攻击面。
+# ring 为 rustls 加密后端，
+# default-features=false 时必须显式选一个。
+idevice = { git = "https://github.com/jkcoxson/idevice", rev = "49e95846aede47a819177fcd51fcfbf92f1087a1", default-features = false, features = [
+    "remote_pairing", "rsd", "tunnel_tcp_stack", "tcp",
+    "cryptexd", "mobile_image_mounter", "xctest",
+    "installation_proxy", "heartbeat", "ring", "tss",
+] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"   # FFI 边界不许 unwind 进 Swift
