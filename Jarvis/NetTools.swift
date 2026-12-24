@@ -249,8 +249,8 @@ enum SearchService {
 
     /// 比价：从公开摘要里抽真实出现的价格。抽不到就如实说，绝不编。
     /// 防误报：价格归属只认链接域名（正文提到京东/淘宝/拼多多不算归属，一律「网上参考」）；
-    /// 立减/满减/运费这类假价过滤；每家多个价取中位数当约价，不取最低防配件低价污染；
-    /// 只有 ≥2 家归属确定才说哪家便宜。
+    /// 立减/满减/运费/分期这类假价过滤；每家多个价取中位数当约价，不取最低防配件低价污染；
+    /// 只有 ≥2 家归属确定、且每家至少 2 个样本才说哪家便宜（每家只有 1 个样本不下结论）。
     /// 返回 (播报句, 是否查到价)
     static func priceBriefing(keyword: String) async -> (String, Bool) {
         let hits = await search("\(keyword) 价格 京东 淘宝 拼多多", limit: 10)
@@ -259,7 +259,8 @@ enum SearchService {
         let regex = try? NSRegularExpression(pattern: pricePattern)
         // 价格上下文带这些词的不是商品价（优惠金额、运费、引流价）
         let fakeMarkers = ["立减", "满减", "直降", "降价", "返现", "运费", "邮费",
-                           "1元购", "一元购", "省", "优惠券", "红包"]
+                           "1元购", "一元购", "省", "优惠券", "红包",
+                           "每月", "分期", "定金", "首付", "补贴"]
         for hit in hits {
             let site = siteByDomain(hit.link)
             let text = hit.title + " " + hit.snippet
@@ -289,11 +290,16 @@ enum SearchService {
 
         if named.count >= 2 {
             let parts = named.map { "\($0)约\(fmtPrice(approx[$0]!))元" }
-            let cheapest = named.min { approx[$0]! < approx[$1]! }!
-            let others = named.filter { $0 != cheapest }.map { approx[$0]! }
-            let diff = (others.min() ?? approx[cheapest]!) - approx[cheapest]!
             var s = "先生，「\(keyword)」公开价：\(parts.joined(separator: "，"))。"
-            s += diff >= 1 ? "目前\(cheapest)最便宜，低约\(fmtPrice(diff))元。" : "几家价格差不多。"
+            // 每家至少 2 个样本才下便宜结论；只有 1 个样本可能是配件/引流价，不敢断言
+            if named.allSatisfy({ (prices[$0]?.count ?? 0) >= 2 }) {
+                let cheapest = named.min { approx[$0]! < approx[$1]! }!
+                let others = named.filter { $0 != cheapest }.map { approx[$0]! }
+                let diff = (others.min() ?? approx[cheapest]!) - approx[cheapest]!
+                s += diff >= 1 ? "目前\(cheapest)最便宜，低约\(fmtPrice(diff))元。" : "几家价格差不多。"
+            } else {
+                s += "样本太少，哪家便宜还下不了结论。"
+            }
             if let reference {
                 s += "另有网上参考价约\(fmtPrice(reference))元，归属没分清，没算进三家比价。"
             }

@@ -791,10 +791,11 @@ struct ContentView: View {
         }
     }
 
-    /// 主动提醒忙碌守卫：思考/播报/弹窗/设置/打字/正在听/待跳转时不打断。
+    /// 主动提醒忙碌守卫：只挡思考/播报/弹窗/设置/打字。
+    /// 空闲聆听不挡——reply 播报前会先停聆听，说完自动接着听，提醒照常报。
     private var busyForProactive: Bool {
         thinking || speaker.isSpeaking || pending != nil || showSettings
-            || focus != nil || speech.isListening || deferredWork != nil
+            || focus != nil
     }
 
     /// 主动提醒：电量低、待办到点（前台播报，各提醒一次；忙就跳过且不标记已提醒）。
