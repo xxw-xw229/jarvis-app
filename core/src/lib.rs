@@ -427,11 +427,13 @@ pub extern "C" fn jarvis_tunnel_connect(
                 client_address, server_address, server_rsd_port
             ),
         );
-        let mut adapter = Adapter::new(
-            Box::new(tunnel.into_inner()) as Box<dyn idevice::ReadWrite>,
-            client_ip,
-            server_ip,
-        );
+        // Adapter 是 jktcp 的（idevice::tcp 转出），参数要
+        // Box<dyn jktcp::ReadWrite>；与 idevice::ReadWrite 是两个不同
+        // trait 对象，显式 cast 成后者会类型对不上。去掉 cast，让
+        // 编译器按参数推断成 jktcp 的（内层流满足其 blanket bounds：
+        // AsyncRead+AsyncWrite+Unpin+Send+Sync+Debug）。也不要为此
+        // 直加 jktcp 依赖，版本与 idevice 内置的不一致会再撞 trait 身份。
+        let mut adapter = Adapter::new(Box::new(tunnel.into_inner()), client_ip, server_ip);
         adapter.set_mss((mtu as usize).saturating_sub(60));
         let mut handle = adapter.to_async_handle();
         let rsd_stream = match handle.connect_to_service_port(server_rsd_port).await {
