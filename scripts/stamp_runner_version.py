@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""给 JarvisRunner 打包产物盖版本号 0.9 (build 9)。
+"""给 JarvisRunner 打包产物盖版本号 1.0 (build 10)。
 
 为什么要盖: *-Runner.app 是 Xcode 用自带模板生成的测试运行器,
 它的 Info.plist 版本默认写死 1.0, 不吃 UITests target 的
-MARKETING_VERSION / CURRENT_PROJECT_VERSION (工程里已设 0.9/9)。
+MARKETING_VERSION / CURRENT_PROJECT_VERSION (工程里已设 1.0/9)。
 打包前把 Runner.app 和里面嵌的 .xctest 两边 Info.plist 都盖成
-0.9/9, verify_runner_bundle.py 再严格校验, 避免 ios-runner
+1.0/9, verify_runner_bundle.py 再严格校验, 避免 ios-runner
 构建因 Runner 版本 1.0 被误判失败。未签名包改 plist 无签名问题。
 
 用法: stamp_runner_version.py <JarvisRunnerUITests-Runner.app 路径>
@@ -14,8 +14,8 @@ import plistlib
 import sys
 from pathlib import Path
 
-MARKETING_VERSION = "0.9"
-CURRENT_PROJECT_VERSION = "9"
+MARKETING_VERSION = "1.0"
+CURRENT_PROJECT_VERSION = "10"
 
 
 def stamp(plist_path: Path) -> None:
