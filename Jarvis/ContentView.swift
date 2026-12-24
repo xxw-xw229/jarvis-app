@@ -68,13 +68,43 @@ struct ContentView: View {
                 header
                 hudTopBar.padding(.top, 12)
                 orbSection.padding(.top, 4)
-                stateLine.padding(.top, 14)
-                statusDetail.padding(.top, 8)
-                latestExchange.padding(.top, 14)
-                bottomHint.padding(.top, 10)
+                stateLine.padding(.top, 12)
+                statusDetail.padding(.top, 6)
+                latestExchange.padding(.top, 12).layoutPriority(1)
+                bottomHint.padding(.top, 8)
             }
             .padding(.horizontal, 22)
-            .padding(.bottom, 14)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 设置齿轮固定右上角、喇叭固定左上角：独立浮层，不参与纵向布局，
+            // 不会被数据条/圆环挤掉或裁出屏幕（0.8 真机截图无设置入口的修复）
+            VStack {
+                HStack {
+                    headerButton(voiceReply ? "speaker.wave.2" : "speaker.slash") {
+                        voiceReply.toggle()
+                    }
+                    Spacer()
+                    Button { showSettings = true } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "gearshape.fill")
+                                .font(.system(size: 17, weight: .semibold))
+                            Text("设置").font(.system(size: 15, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .frame(height: 44)
+                        .background(Capsule().fill(cyan.opacity(0.30)))
+                        .overlay(Capsule().stroke(cyan.opacity(0.9), lineWidth: 1))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("打开设置")
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 8)
+            .zIndex(10)
         }
         .preferredColorScheme(.dark)
         .onAppear {
@@ -167,37 +197,34 @@ struct ContentView: View {
             RadialGradient(colors: [.clear, .black.opacity(0.55)],
                            center: .center, startRadius: 260, endRadius: 620)
         }
+        // 关键：大圆/准线只作装饰溢出显示，绝不能撑大布局把两边裁掉
+        // （0.8 真机：TIME/MODE、两侧数据、设置齿轮全被裁出屏幕）
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .ignoresSafeArea()
     }
 
     private var header: some View {
-        ZStack {
-            VStack(spacing: 3) {
-                Text("J.A.R.V.I.S")
-                    .font(.system(size: 17, weight: .light, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.95)).tracking(9)
-                Text("PERSONAL INTELLIGENCE SYSTEM")
-                    .font(.system(size: 7, weight: .medium, design: .monospaced))
-                    .foregroundStyle(cyan.opacity(0.5)).tracking(3.5)
-            }
-            HStack(spacing: 2) {
-                Spacer()
-                headerButton(voiceReply ? "speaker.wave.2" : "speaker.slash") {
-                    voiceReply.toggle()
-                }
-                headerButton("gearshape") { showSettings = true }
-            }
+        VStack(spacing: 3) {
+            Text("J.A.R.V.I.S")
+                .font(.system(size: 15, weight: .light, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.95)).tracking(5)
+            Text("PERSONAL INTELLIGENCE SYSTEM")
+                .font(.system(size: 7, weight: .medium, design: .monospaced))
+                .foregroundStyle(cyan.opacity(0.5)).tracking(2)
         }
+        .frame(height: 44)
         .padding(.top, 8)
     }
 
     private func headerButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .regular))
-                .foregroundStyle(cyan.opacity(0.65))
-                .frame(width: 38, height: 38)
-                .background(Circle().stroke(cyan.opacity(0.22), lineWidth: 0.5).frame(width: 32, height: 32))
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(cyan)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(cyan.opacity(0.16)))
+                .overlay(Circle().stroke(cyan.opacity(0.65), lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -276,7 +303,7 @@ struct ContentView: View {
             Button { orbTapped() } label: {
                 HoloOrb(listening: speech.isListening, speaking: speaker.isSpeaking, thinking: thinking,
                         level: CGFloat(speech.level), cyan: cyan)
-                    .frame(width: 272, height: 272)
+                    .frame(width: 248, height: 248)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(speech.isListening ? "正在听，点一下暂停" : "点圆环说话")
@@ -433,9 +460,10 @@ struct ContentView: View {
                 }
             }
         }
-        .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.025)))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(cyan.opacity(0.14), lineWidth: 0.5))
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minHeight: 170)
+        .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(cyan.opacity(0.22), lineWidth: 0.5))
     }
 
     private var bottomHint: some View {
@@ -630,7 +658,7 @@ struct ContentView: View {
                         Text(runnerStatus).font(.footnote).foregroundStyle(.white.opacity(0.6))
                     }
                     Button("检查操控组件是否在线") { checkRunner() }
-                    Text("操控组件是单独的测试通道程序（看屏幕、点按、打字），要占一个免费签名名额，配对和回环没走完之前贾维斯还不能控制屏幕，这里只如实显示连没连上，不假装能控。付款、Face ID、验证码永远本人确认。")
+                    Text("操控组件是单独的测试通道程序（看屏幕、点按、打字），要占一个免费签名名额。它没有界面，不要点它的桌面图标，点开闪退是正常的；它要由贾维斯配对后拉起。配对和回环没走完之前贾维斯还不能控制屏幕，这里只如实显示连没连上，不假装能控。付款、Face ID、验证码永远本人确认。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
                 } header: {
                     Text("控制屏幕（操控组件）").foregroundStyle(cyan).font(.caption.weight(.semibold)).tracking(2)
@@ -639,7 +667,7 @@ struct ContentView: View {
                 Section {
                     Text("能干的都在：聊天问答、查天气、内部比价、查新闻搜索、提醒备忘、记住偏好、打开软件、微信复制打开、导航、打电话发短信先确认、运行快捷指令、状态汇报。主界面只留圆环和对话，功能没丢。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
-                    Text("贾维斯 0.8 · 脑子 DeepSeek-V4-Pro 正式版 · 付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
+                    Text("贾维斯 0.9 · 脑子 DeepSeek-V4-Pro 正式版 · 付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
                 }
                 .listRowBackground(Color.white.opacity(0.05))
