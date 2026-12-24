@@ -622,7 +622,7 @@ struct ContentView: View {
                 Section {
                     Text("能干的都在：聊天问答、查天气、内部比价、查新闻搜索、提醒备忘、记住偏好、打开软件、微信复制打开、导航、打电话发短信先确认、运行快捷指令、状态汇报。主界面只留圆环和对话，功能没丢。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
-                    Text("贾维斯 1.1（配对 spike）· 脑子 DeepSeek-V4-Pro 正式版 · 付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
+                    Text("贾维斯 1.2（配对修复）· 脑子 DeepSeek-V4-Pro 正式版 · 付款、Face ID、验证码永远由您本人确认，贾维斯不自动付。发送短信、打电话也会先请您确认。")
                         .font(.footnote).foregroundStyle(.white.opacity(0.55))
                 }
                 .listRowBackground(Color.white.opacity(0.05))
@@ -649,7 +649,7 @@ struct ContentView: View {
     }
 
 
-    /// 控制屏幕（1.1 spike）：开始配对/连接按钮、配对码、原始报错原样显示。
+    /// 控制屏幕（1.2）：开始配对/连接按钮、配对码、原始报错原样显示。
     /// 配对没走完之前不假装能控；失败分类（配对/回环/镜像/拉起/令牌）+ 原始日志可复制。
     private var pairingSection: some View {
         Section {
@@ -693,7 +693,7 @@ struct ContentView: View {
                     .textSelection(.enabled)
                 Button("清空日志") { pairing.clearLog() }.font(.footnote)
             }
-            Text("操控组件是单独的测试通道程序（看屏幕、点按、打字），没有界面，不要点它的桌面图标，点开闪退是正常的；它要由贾维斯配对后拉起。配对前：连 Wi-Fi、开 WireGuard 里的 Loopback、关掉 a-Shell。配对和连接没走完之前贾维斯还不能控制屏幕，这里只如实显示状态和原始报错，不假装能控。付款、Face ID、验证码永远本人确认。")
+            Text("操控组件是单独的测试通道程序（看屏幕、点按、打字），没有界面，不要点它的桌面图标，点开闪退是正常的；它要由贾维斯配对后拉起。配对前：连 Wi-Fi、本地网络打开、VPN 和 WireGuard 的 Loopback 先关、关掉 a-Shell；配对成功后点连接时再开 Loopback。配对和连接没走完之前贾维斯还不能控制屏幕，这里只如实显示状态和原始报错，不假装能控。付款、Face ID、验证码永远本人确认。")
                 .font(.footnote).foregroundStyle(.white.opacity(0.55))
         } header: {
             Text("控制屏幕（操控组件）").foregroundStyle(cyan).font(.caption.weight(.semibold)).tracking(2)

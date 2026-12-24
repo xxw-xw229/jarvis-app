@@ -63,6 +63,8 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_remotepairing-pairable-host._tcp</string>
+		<string>_remotepairing-pairable-host._tcp.</string>
+		<string>_jarvisprobe._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>贾维斯配对操控组件时，要在本机广播配对主机并连本机开发者服务。只连这台手机自己，不连外网。</string>
